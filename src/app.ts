@@ -9,3 +9,6 @@ app.use(cors({ origin: process.env.FRONTEND_URL || 'http://localhost:3000' }));
 app.use(express.json({ limit: '1mb' }));
 app.use('/api', router);
 export default app;
+
+import dev21Routes from "./routes/dev21.routes"; // DEV-21 Interview Scorecards & Questions
+app.use("/api", dev21Routes);                    // DEV-21 routes mounted under /api
