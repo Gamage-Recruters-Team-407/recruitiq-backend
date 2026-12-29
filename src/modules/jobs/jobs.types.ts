@@ -1,4 +1,5 @@
 // DEV-11 | jobs | types
+// DEV-11 | jobs | types
 export type JobStatus =
   | 'DRAFT'
   | 'PENDING_APPROVAL'
@@ -43,9 +44,26 @@ export interface CreateJobInput {
   closingDate?: string | Date;
 }
 
+export type UpdateJobInput = Partial<CreateJobInput>;
+
 export interface ListJobsFilter {
   status?: JobStatus;
   departmentId?: string;
   category?: string;
   employmentType?: EmploymentType;
+}
+
+export interface CreateJobTemplateInput {
+  name: string;
+  title: string;
+  departmentId: string;
+  category?: string;
+  employmentType: EmploymentType;
+  location?: string;
+  isRemote?: boolean;
+  description: string;
+  requiredSkills?: string[];
+  responsibilities?: string[];
+  qualifications?: string[];
+  screeningQuestions?: ScreeningQuestion[];
 }

@@ -1,4 +1,5 @@
 // DEV-11 | jobs | validation
+// DEV-11 | jobs | validation
 import { z } from 'zod';
 
 const screeningQuestionSchema = z.object({
@@ -32,4 +33,25 @@ export const createJobSchema = z.object({
   jobRequirementVersionId: z.string().trim().optional(),
   isPublic: z.boolean().optional(),
   closingDate: z.coerce.date().optional(),
+});
+
+export const updateJobSchema = createJobSchema.partial();
+
+export const assignHiringTeamSchema = z.object({
+  members: z.array(hiringTeamMemberSchema).min(1),
+});
+
+export const createJobTemplateSchema = z.object({
+  name: z.string().trim().min(2).max(120),
+  title: z.string().trim().min(2).max(160),
+  departmentId: z.string().trim().min(1),
+  category: z.string().trim().max(100).optional(),
+  employmentType: z.enum(['FULL_TIME', 'PART_TIME', 'CONTRACT', 'INTERNSHIP']),
+  location: z.string().trim().max(160).optional(),
+  isRemote: z.boolean().optional(),
+  description: z.string().trim().min(10).max(5000),
+  requiredSkills: z.array(z.string().trim().min(1)).optional(),
+  responsibilities: z.array(z.string().trim().min(1)).optional(),
+  qualifications: z.array(z.string().trim().min(1)).optional(),
+  screeningQuestions: z.array(screeningQuestionSchema).optional(),
 });
