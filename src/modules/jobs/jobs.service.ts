@@ -1,5 +1,4 @@
 // DEV-11 | jobs | service
-// DEV-11 | jobs | service
 import {
   JobsRepository,
   JobRequisitionVersionRepository,
@@ -11,6 +10,7 @@ import {
   HiringTeamMember,
   JobStatus,
   ListJobsFilter,
+  PublicJobsFilter,
   UpdateJobInput,
 } from './jobs.types';
 
@@ -31,17 +31,26 @@ export class JobsService {
     private readonly templateRepo = new JobTemplateRepository()
   ) {}
 
+  private async syncSnapshotAndVersionId(jobId: string, tenantId: string, userId: string) {
+    const current = await this.repo.findByIdAndTenant(jobId, tenantId);
+    if (!current) return null;
+    const snapshot = await this.versionRepo.createSnapshot(current, userId);
+    const versionId = String(snapshot._id);
+    await this.repo.setVersionId(jobId, tenantId, versionId);
+    current.jobRequirementVersionId = versionId;
+    return current;
+  }
+
   async create(tenantId: string, userId: string, input: CreateJobInput) {
     const created = await this.repo.create(tenantId, userId, input);
-    await this.versionRepo.createSnapshot(created, userId);
-    return created;
+    return (await this.syncSnapshotAndVersionId(String(created._id), tenantId, userId)) ?? created;
   }
 
   async listByTenant(tenantId: string, filter: ListJobsFilter) {
     return this.repo.findAllByTenant(tenantId, filter);
   }
 
-  async listPublishedPublic(filter: Omit<ListJobsFilter, 'status'>) {
+  async listPublishedPublic(filter: PublicJobsFilter) {
     return this.repo.findPublishedPublic(filter);
   }
 
@@ -70,8 +79,9 @@ export class JobsService {
       throw new JobServiceError('Cannot edit a closed job', 409, 'JOB_CLOSED');
     }
 
-    await this.versionRepo.createSnapshot(existing, userId);
-    return this.repo.updateByIdAndTenant(id, tenantId, input);
+    const updated = await this.repo.updateByIdAndTenant(id, tenantId, input);
+    if (!updated) return null;
+    return (await this.syncSnapshotAndVersionId(id, tenantId, userId)) ?? updated;
   }
 
   async assignHiringTeam(id: string, tenantId: string, members: HiringTeamMember[]) {
