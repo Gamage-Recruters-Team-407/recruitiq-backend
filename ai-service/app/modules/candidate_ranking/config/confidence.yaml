@@ -1,0 +1,35 @@
+# DEV-16 Candidate Ranking & Evaluation — AI Confidence Scoring Policy
+# Authoritative reference: SRS §11.8, §12.2 (FR-EVL-005), §29.6 (AI-SPEC-05), Decision B6
+
+version: "1.0.0"
+
+# Component weights must sum to 1.00.
+weights:
+  parse_completeness: 0.30
+  text_richness: 0.20
+  taxonomy_coverage: 0.25
+  model_certainty: 0.25
+
+# Confidence classification bands (0.000 to 1.000).
+bands:
+  - code: HIGH
+    label: "High Confidence"
+    min_score: 0.85
+    max_score: 1.00
+  - code: MEDIUM
+    label: "Medium Confidence"
+    min_score: 0.70
+    max_score: 0.849
+  - code: LOW
+    label: "Low Confidence"
+    min_score: 0.00
+    max_score: 0.699
+
+# Threshold below which low_confidence_alert_flag is set and evaluation.low_confidence emitted.
+alert_threshold: 0.70
+
+# SRS §11.8 sparse CV word threshold triggering explicit confidence reduction & human review notice.
+sparse_cv_word_threshold: 80
+
+# AI-SPEC-05 invariant: low confidence flags manual review and must NEVER reduce rank score.
+penalize_rank_on_low_confidence: false
