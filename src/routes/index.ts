@@ -1,4 +1,5 @@
 import { Router } from "express";
+import recruitmentRequestsRoutes from "../modules/recruitment-requests/recruitment-requests.routes";
 import {
   companiesRouter,
   publicCompaniesRouter,
@@ -10,6 +11,9 @@ const router = Router();
 router.get("/health", (_req, res) => {
   res.json({ status: "ok", service: "recruitiq-backend" });
 });
+
+// DEV-11: Recruitment Requests APIs
+router.use("/recruitment-requests", recruitmentRequestsRoutes);
 
 // DEV-05: Company Registration & Profile APIs
 router.use("/companies", companiesRouter);
