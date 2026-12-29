@@ -1,12 +1,14 @@
 // DEV-11 | jobs | routes
+// DEV-11 | jobs | routes
 import { NextFunction, Response, Router } from 'express';
 import { DevAuthRequest, JobsController } from './jobs.controller';
 
 const router = Router();
 const controller = new JobsController();
 
-// Public discovery endpoint for DEV-13 (no auth required)
+// Public discovery endpoints for DEV-13 (no auth required)
 router.get('/public', controller.listPublic);
+router.get('/public/:id', controller.getPublicById);
 
 // Temporary local DEV-11 guard until DEV-04 auth middleware is ready
 const tempDevAuth = (req: DevAuthRequest, res: Response, next: NextFunction) => {
@@ -36,6 +38,19 @@ const tempRoles = (...roles: string[]) => {
 
 router.use(tempDevAuth);
 
+// Reusable job templates (placed before /:id routes)
+router.post(
+  '/templates',
+  tempRoles('HIRING_MANAGER', 'COMPANY_ADMIN', 'HR_MANAGER', 'RECRUITER'),
+  controller.createTemplate
+);
+
+router.get(
+  '/templates',
+  tempRoles('HIRING_MANAGER', 'COMPANY_ADMIN', 'HR_MANAGER', 'RECRUITER', 'SUPER_ADMIN'),
+  controller.listTemplates
+);
+
 router.post(
   '/',
   tempRoles('HIRING_MANAGER', 'COMPANY_ADMIN', 'HR_MANAGER', 'RECRUITER'),
@@ -48,19 +63,37 @@ router.get(
   controller.list
 );
 
+router.get(
+  '/:id/versions',
+  tempRoles('HIRING_MANAGER', 'COMPANY_ADMIN', 'HR_MANAGER', 'RECRUITER', 'SUPER_ADMIN'),
+  controller.listVersions
+);
+
 router.patch(
+  '/:id',
+  tempRoles('HIRING_MANAGER', 'COMPANY_ADMIN', 'HR_MANAGER', 'RECRUITER'),
+  controller.update
+);
+
+router.post(
+  '/:id/hiring-team',
+  tempRoles('HIRING_MANAGER', 'COMPANY_ADMIN', 'HR_MANAGER', 'RECRUITER'),
+  controller.assignHiringTeam
+);
+
+router.post(
   '/:id/approve',
   tempRoles('COMPANY_ADMIN', 'HR_MANAGER', 'SUPER_ADMIN'),
   controller.approve
 );
 
-router.patch(
+router.post(
   '/:id/publish',
   tempRoles('COMPANY_ADMIN', 'HR_MANAGER', 'RECRUITER', 'SUPER_ADMIN'),
   controller.publish
 );
 
-router.patch(
+router.post(
   '/:id/close',
   tempRoles('COMPANY_ADMIN', 'HR_MANAGER', 'RECRUITER', 'SUPER_ADMIN'),
   controller.close

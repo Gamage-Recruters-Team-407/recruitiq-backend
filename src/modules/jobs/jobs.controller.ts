@@ -1,7 +1,13 @@
 // DEV-11 | jobs | controller
+// DEV-11 | jobs | controller
 import { NextFunction, Request, Response } from 'express';
 import { JobsService } from './jobs.service';
-import { createJobSchema } from './jobs.validation';
+import {
+  assignHiringTeamSchema,
+  createJobSchema,
+  createJobTemplateSchema,
+  updateJobSchema,
+} from './jobs.validation';
 import { EmploymentType, JobStatus } from './jobs.types';
 
 export interface DevAuthRequest extends Request {
@@ -61,6 +67,100 @@ export class JobsController {
             ? (req.query.employmentType as EmploymentType)
             : undefined,
       });
+      return res.json({ data: items });
+    } catch (err) {
+      next(err);
+    }
+  };
+
+  getPublicById = async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const job = await this.service.getPublishedPublicById(this.getParamId(req));
+      return res.json({ data: job });
+    } catch (err) {
+      next(err);
+    }
+  };
+
+  listVersions = async (req: DevAuthRequest, res: Response, next: NextFunction) => {
+    try {
+      const versions = await this.service.listVersions(
+        this.getParamId(req),
+        req.devUser!.tenantId
+      );
+      return res.json({ data: versions });
+    } catch (err) {
+      next(err);
+    }
+  };
+
+  update = async (req: DevAuthRequest, res: Response, next: NextFunction) => {
+    try {
+      const parsed = updateJobSchema.safeParse(req.body);
+      if (!parsed.success) {
+        return res.status(400).json({
+          message: 'Validation failed',
+          errors: parsed.error.flatten(),
+        });
+      }
+
+      const updated = await this.service.update(
+        this.getParamId(req),
+        req.devUser!.tenantId,
+        parsed.data,
+        req.devUser!.id
+      );
+      return res.json({ data: updated });
+    } catch (err) {
+      next(err);
+    }
+  };
+
+  assignHiringTeam = async (req: DevAuthRequest, res: Response, next: NextFunction) => {
+    try {
+      const parsed = assignHiringTeamSchema.safeParse(req.body);
+      if (!parsed.success) {
+        return res.status(400).json({
+          message: 'Validation failed',
+          errors: parsed.error.flatten(),
+        });
+      }
+
+      const updated = await this.service.assignHiringTeam(
+        this.getParamId(req),
+        req.devUser!.tenantId,
+        parsed.data.members
+      );
+      return res.json({ data: updated });
+    } catch (err) {
+      next(err);
+    }
+  };
+
+  createTemplate = async (req: DevAuthRequest, res: Response, next: NextFunction) => {
+    try {
+      const parsed = createJobTemplateSchema.safeParse(req.body);
+      if (!parsed.success) {
+        return res.status(400).json({
+          message: 'Validation failed',
+          errors: parsed.error.flatten(),
+        });
+      }
+
+      const created = await this.service.createTemplate(
+        req.devUser!.tenantId,
+        req.devUser!.id,
+        parsed.data
+      );
+      return res.status(201).json({ data: created });
+    } catch (err) {
+      next(err);
+    }
+  };
+
+  listTemplates = async (req: DevAuthRequest, res: Response, next: NextFunction) => {
+    try {
+      const items = await this.service.listTemplates(req.devUser!.tenantId);
       return res.json({ data: items });
     } catch (err) {
       next(err);
