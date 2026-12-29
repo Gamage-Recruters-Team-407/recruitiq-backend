@@ -2,9 +2,20 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import jwt from 'jsonwebtoken';
+import request from 'supertest';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import app from '../../src/app';
+import { mintServiceJwt } from '../../src/modules/evaluations/evaluations.auth';
+import {
+  canPerformEvaluationAction,
+  deriveRoleCapabilities,
+  EVALUATION_RBAC_MATRIX,
+  mapUserRoleToActorRole,
+} from '../../src/modules/evaluations/evaluations.rbac';
 import {
   ACTOR_ROLES,
+  ApiErrorResponseSchema,
   ApplicationStageContextSchema,
   CandidateEvaluationSchema as ZodCandidateEvaluationSchema,
   CONFIDENCE_BANDS,
@@ -24,6 +35,7 @@ import {
   QUESTION_STATUSES,
   RAMP_UP_ESTIMATES,
   READINESS_TIERS,
+  ReasonCodesResponseSchema,
   SCORE_SCALES,
   SemanticMatchResultSchema,
   SkillGapReportSchema,
@@ -555,5 +567,315 @@ describe('DEV-16 Cross-Language Python <-> TypeScript <-> MongoDB/Mongoose Parit
     );
     const zodOverrideKeys = new Set(Object.keys(ZodEvaluationOverrideSchema.shape));
     expect(new Set(mongooseOverrideRootPaths)).toEqual(zodOverrideKeys);
+  });
+
+  it('verifies bi-directional Node <-> Python HS256 Service JWT interoperability', async () => {
+    const pythonBin = resolvePythonExecutable();
+
+    // 1. Node mints ServiceJWT -> Python verifies it cleanly
+    const nodeToPythonToken = mintServiceJwt({
+      sub: 'recruitiq-express-api',
+      iss: 'recruitiq-backend',
+      aud: 'recruitiq-ai-service',
+    });
+    const pyVerifyOut = execFileSync(
+      pythonBin,
+      [
+        '-c',
+        'import json, sys; from app.modules.candidate_ranking.auth import decode_and_verify_service_jwt; p = decode_and_verify_service_jwt(sys.argv[1]); print(json.dumps(p.model_dump()))',
+        nodeToPythonToken,
+      ],
+      {
+        cwd: AI_SERVICE_DIR,
+        encoding: 'utf-8',
+        stdio: 'pipe',
+      },
+    ).trim();
+    const pyPrincipal = JSON.parse(pyVerifyOut) as {
+      sub: string;
+      iss: string;
+      aud: string;
+      token_type: string;
+    };
+    expect(pyPrincipal.sub).toBe('recruitiq-express-api');
+    expect(pyPrincipal.iss).toBe('recruitiq-backend');
+    expect(pyPrincipal.aud).toBe('recruitiq-ai-service');
+    expect(pyPrincipal.token_type).toBe('service');
+
+    // 2. Python mints ServiceJWT -> Express POST /internal/v1/evaluations/result accepts it
+    const pythonToNodeToken = execFileSync(
+      pythonBin,
+      [
+        '-c',
+        'from app.modules.candidate_ranking.auth import mint_service_jwt; print(mint_service_jwt())',
+      ],
+      {
+        cwd: AI_SERVICE_DIR,
+        encoding: 'utf-8',
+        stdio: 'pipe',
+      },
+    ).trim();
+
+    const c1042 = fixtures.candidates.find((c) => c.application_id === 'app-c-1042')!;
+    const validCallbackPayload = {
+      correlation_id: 'corr-interop-001',
+      job_id: 'job-bi-001',
+      trigger: 'INITIAL_EVALUATION',
+      evaluation: c1042.reference_evaluation,
+      produced_at: '2026-12-29T10:30:00Z',
+    };
+
+    // Missing token -> 401 SRS envelope
+    const noTokenRes = await request(app)
+      .post('/internal/v1/evaluations/result')
+      .send(validCallbackPayload)
+      .expect(401);
+    expect(ApiErrorResponseSchema.safeParse(noTokenRes.body).success).toBe(true);
+    expect(noTokenRes.body.error.code).toBe('SERVICE_UNAUTHORIZED');
+
+    // Human DEV-04 user JWT rejected on internal route -> 401
+    const dev04Secret = process.env.JWT_SECRET || 'recruitiq-dev-access-secret';
+    const humanJwt = jwt.sign(
+      { sub: 'user-hr-1', email: 'hr@acme.test', role: 'HR_MANAGER' },
+      dev04Secret,
+      { expiresIn: '15m' },
+    );
+    const humanRes = await request(app)
+      .post('/internal/v1/evaluations/result')
+      .set('Authorization', `Bearer ${humanJwt}`)
+      .send(validCallbackPayload)
+      .expect(401);
+    expect(ApiErrorResponseSchema.safeParse(humanRes.body).success).toBe(true);
+    expect(humanRes.body.error.code).toBe('INVALID_SERVICE_TOKEN');
+
+    // Valid Python-minted ServiceJWT passes Express auth + Zod validation -> 501 Phase-1 stub
+    const okRes = await request(app)
+      .post('/internal/v1/evaluations/result')
+      .set('Authorization', `Bearer ${pythonToNodeToken}`)
+      .send(validCallbackPayload)
+      .expect(501);
+    expect(ApiErrorResponseSchema.safeParse(okRes.body).success).toBe(true);
+    expect(okRes.body.error.code).toBe('NOT_IMPLEMENTED');
+  });
+
+  it('enforces DEV-04 JWT auth, SRS §12.6 RBAC matrix, tenant context, and route mounting across Express endpoints', async () => {
+    const dev04Secret = process.env.JWT_SECRET || 'recruitiq-dev-access-secret';
+    const signUserToken = (role: string, extra: Record<string, unknown> = {}) =>
+      jwt.sign(
+        {
+          sub: `user-${role.toLowerCase()}`,
+          email: `${role.toLowerCase()}@acme.test`,
+          role,
+          ...extra,
+        },
+        dev04Secret,
+        { expiresIn: '15m' },
+      );
+
+    // Role mapping checks (fail closed on unknown)
+    expect(mapUserRoleToActorRole('JOB_SEEKER')).toBe('CANDIDATE');
+    expect(mapUserRoleToActorRole('HR_MANAGER')).toBe('RECRUITER');
+    expect(mapUserRoleToActorRole('HIRING_MANAGER')).toBe('HIRING_MANAGER');
+    expect(mapUserRoleToActorRole('INTERVIEWER')).toBe('INTERVIEWER');
+    expect(mapUserRoleToActorRole('ADMIN')).toBe('COMPANY_ADMIN');
+    expect(mapUserRoleToActorRole('SUPER_ADMIN')).toBe('SUPER_ADMIN');
+    expect(mapUserRoleToActorRole('UNKNOWN_ROLE')).toBeNull();
+
+    // Unit RBAC checks: assignment, cross-tenant, locked override, blind-mode stage gate
+    const stageCtx = {
+      tenant_id: 'tenant-acme-001',
+      assigned_recruiter_ids: ['rec-1'],
+      assigned_hiring_manager_ids: ['hm-1'],
+      assigned_interviewer_ids: ['int-1'],
+    };
+    expect(
+      canPerformEvaluationAction(
+        { userId: 'hm-1', actorRole: 'HIRING_MANAGER', tenantId: 'tenant-acme-001' },
+        'SUBMIT_OVERRIDE',
+        { stageContext: stageCtx, hiringManagerOverrideAllowed: true, isLocked: false },
+      ),
+    ).toBe(true);
+    expect(
+      canPerformEvaluationAction(
+        { userId: 'hm-1', actorRole: 'HIRING_MANAGER', tenantId: 'tenant-acme-001' },
+        'SUBMIT_OVERRIDE',
+        { stageContext: stageCtx, hiringManagerOverrideAllowed: false, isLocked: false },
+      ),
+    ).toBe(false);
+    expect(
+      canPerformEvaluationAction(
+        { userId: 'hm-1', actorRole: 'HIRING_MANAGER', tenantId: 'tenant-acme-001' },
+        'SUBMIT_OVERRIDE',
+        { stageContext: stageCtx, hiringManagerOverrideAllowed: true, isLocked: true },
+      ),
+    ).toBe(false);
+    expect(
+      canPerformEvaluationAction(
+        { userId: 'hm-other', actorRole: 'HIRING_MANAGER', tenantId: 'tenant-acme-001' },
+        'VIEW_SCORECARD',
+        { stageContext: stageCtx },
+      ),
+    ).toBe(false);
+    expect(
+      canPerformEvaluationAction(
+        { userId: 'rec-1', actorRole: 'RECRUITER', tenantId: 'tenant-other-999' },
+        'VIEW_SCORECARD',
+        { stageContext: stageCtx },
+      ),
+    ).toBe(false);
+    expect(EVALUATION_RBAC_MATRIX.SUPER_ADMIN.VIEW_QUESTIONS).toBe('DENIED');
+    expect(deriveRoleCapabilities('SUPER_ADMIN').is_audit_only).toBe(true);
+    expect(deriveRoleCapabilities('SUPER_ADMIN').can_view_questions).toBe(false);
+    expect(deriveRoleCapabilities('SUPER_ADMIN').can_override).toBe(false);
+
+    // 1. Live GET /api/evaluations/meta/reason-codes (401 unauth, 403 JOB_SEEKER, 200 all 5 staff roles without tenant header)
+    await request(app).get('/api/evaluations/meta/reason-codes').expect(401);
+    await request(app)
+      .get('/api/evaluations/meta/reason-codes')
+      .set('Authorization', `Bearer ${signUserToken('JOB_SEEKER')}`)
+      .expect(403);
+
+    for (const staffRole of ['HR_MANAGER', 'HIRING_MANAGER', 'ADMIN', 'INTERVIEWER', 'SUPER_ADMIN']) {
+      const res = await request(app)
+        .get('/api/evaluations/meta/reason-codes')
+        .set('Authorization', `Bearer ${signUserToken(staffRole)}`)
+        .expect(200);
+      const parsed = ReasonCodesResponseSchema.safeParse(res.body);
+      expect(parsed.success, `ReasonCodesResponse invalid for ${staffRole}`).toBe(true);
+      if (parsed.success) {
+        expect(parsed.data.items).toHaveLength(9);
+      }
+    }
+
+    // 2. Tenant context gate + route mounting ahead of DEV-11 /jobs
+    const hrTokenNoTenant = signUserToken('HR_MANAGER');
+    // Unauthenticated /api/jobs/job-bi-001/rankings must fail 401 (proving DEV-11 tempDevAuth did NOT hijack it)
+    await request(app).get('/api/jobs/job-bi-001/rankings').expect(401);
+
+    const missingTenantRes = await request(app)
+      .get('/api/jobs/job-bi-001/rankings')
+      .set('Authorization', `Bearer ${hrTokenNoTenant}`)
+      .expect(403);
+    expect(missingTenantRes.body.error.code).toBe('TENANT_CONTEXT_REQUIRED');
+
+    const badTenantHeaderRes = await request(app)
+      .get('/api/jobs/job-bi-001/rankings')
+      .set('Authorization', `Bearer ${hrTokenNoTenant}`)
+      .set('x-tenant-id', 'invalid tenant id!')
+      .expect(400);
+    expect(badTenantHeaderRes.body.error.code).toBe('INVALID_TENANT_HEADER');
+
+    // Valid x-tenant-id header -> passes auth + RBAC + tenant + Zod -> 501 stub
+    await request(app)
+      .get('/api/jobs/job-bi-001/rankings?lowConfidenceOnly=false&page=1&pageSize=25')
+      .set('Authorization', `Bearer ${hrTokenNoTenant}`)
+      .set('x-tenant-id', 'tenant-acme-001')
+      .expect(501);
+
+    // Valid tenantId JWT claim (no x-tenant-id header) -> 501 stub
+    await request(app)
+      .get('/api/jobs/job-bi-001/rankings')
+      .set('Authorization', `Bearer ${signUserToken('HR_MANAGER', { tenantId: 'tenant-acme-001' })}`)
+      .expect(501);
+
+    // 3. Role matrix enforcement across key endpoints
+    const tenantHeaders = { 'x-tenant-id': 'tenant-acme-001' };
+
+    // INTERVIEWER: scorecard 501, leaderboard 403, history 403, override 403, rescore 403
+    const intTok = signUserToken('INTERVIEWER');
+    await request(app)
+      .get('/api/evaluations/eval-c-1042-v1')
+      .set('Authorization', `Bearer ${intTok}`)
+      .set(tenantHeaders)
+      .expect(501);
+    await request(app)
+      .get('/api/jobs/job-bi-001/rankings')
+      .set('Authorization', `Bearer ${intTok}`)
+      .set(tenantHeaders)
+      .expect(403);
+    await request(app)
+      .get('/api/evaluations/eval-c-1042-v1/history')
+      .set('Authorization', `Bearer ${intTok}`)
+      .set(tenantHeaders)
+      .expect(403);
+
+    // HIRING_MANAGER: override 501, questions PATCH 501, assessment-summary 501, rescore 403
+    const hmTok = signUserToken('HIRING_MANAGER');
+    await request(app)
+      .post('/api/evaluations/eval-c-1042-v1/override')
+      .set('Authorization', `Bearer ${hmTok}`)
+      .set(tenantHeaders)
+      .send({ override_rating: 'STRONG_FIT', reason_code: 'DOMAIN_NUANCE_MISSED_BY_AI' })
+      .expect(501);
+    await request(app)
+      .patch('/api/evaluations/eval-c-1042-v1/questions/q-1')
+      .set('Authorization', `Bearer ${hmTok}`)
+      .set(tenantHeaders)
+      .send({ status: 'ADOPTED' })
+      .expect(501);
+    await request(app)
+      .get('/api/applications/app-c-1042/assessment-summary')
+      .set('Authorization', `Bearer ${hmTok}`)
+      .set(tenantHeaders)
+      .expect(501);
+    await request(app)
+      .post('/api/jobs/job-bi-001/rankings/rescore')
+      .set('Authorization', `Bearer ${hmTok}`)
+      .set(tenantHeaders)
+      .send({ reason: 'Weight tweak' })
+      .expect(403);
+
+    // ADMIN (COMPANY_ADMIN): override 501, questions PATCH 403, assessment-summary 403, rescore 403
+    const adminTok = signUserToken('ADMIN');
+    await request(app)
+      .post('/api/evaluations/eval-c-1042-v1/override')
+      .set('Authorization', `Bearer ${adminTok}`)
+      .set(tenantHeaders)
+      .send({ override_rating: 'GOOD_FIT', reason_code: 'SCREENING_CALL_CLARIFICATION' })
+      .expect(501);
+    await request(app)
+      .patch('/api/evaluations/eval-c-1042-v1/questions/q-1')
+      .set('Authorization', `Bearer ${adminTok}`)
+      .set(tenantHeaders)
+      .send({ status: 'ADOPTED' })
+      .expect(403);
+
+    // SUPER_ADMIN: scorecard & history 501 (audit-only); override, questions, leaderboard, rescore 403
+    const saTok = signUserToken('SUPER_ADMIN');
+    await request(app)
+      .get('/api/evaluations/eval-c-1042-v1/history')
+      .set('Authorization', `Bearer ${saTok}`)
+      .set(tenantHeaders)
+      .expect(501);
+    await request(app)
+      .post('/api/evaluations/eval-c-1042-v1/override')
+      .set('Authorization', `Bearer ${saTok}`)
+      .set(tenantHeaders)
+      .send({ override_rating: 'HOLD', reason_code: 'OCR_OR_PARSING_DEFECT' })
+      .expect(403);
+
+    // HR_MANAGER (RECRUITER): rescore 501 + Zod 400 validation enforcement
+    await request(app)
+      .post('/api/jobs/job-bi-001/rankings/rescore')
+      .set('Authorization', `Bearer ${hrTokenNoTenant}`)
+      .set(tenantHeaders)
+      .send({ reason: 'Updated requisition weights' })
+      .expect(501);
+
+    const badOverrideRes = await request(app)
+      .post('/api/evaluations/eval-c-1042-v1/override')
+      .set('Authorization', `Bearer ${hrTokenNoTenant}`)
+      .set(tenantHeaders)
+      .send({ override_rating: 'HOLD', reason_code: 'OTHER_DOCUMENTED_RATIONALE' })
+      .expect(400);
+    expect(badOverrideRes.body.error.code).toBe('VALIDATION_ERROR');
+
+    const badQuestionRes = await request(app)
+      .patch('/api/evaluations/eval-c-1042-v1/questions/q-1')
+      .set('Authorization', `Bearer ${hrTokenNoTenant}`)
+      .set(tenantHeaders)
+      .send({ status: 'EDITED' })
+      .expect(400);
+    expect(badQuestionRes.body.error.code).toBe('VALIDATION_ERROR');
   });
 });
