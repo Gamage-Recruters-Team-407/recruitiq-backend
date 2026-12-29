@@ -90,3 +90,68 @@ export const talentPoolSearchSchema = z.object({
 }),
   sorting: sortingSchema.optional(),
 });
+
+/* Saved Search Validation */
+ 
+export const createSavedSearchSchema = z.object({
+  name: z.string().trim().min(1, "Search name is required.").max(100),
+
+  scope: z.enum(["requisition", "talent-pool"]),
+
+  jobId: z.string().trim().min(1).optional(),
+
+  queryText: z.string().trim().min(1).optional(),
+
+  filters: candidateSearchFiltersSchema,
+
+  sorting: sortingSchema.optional(),
+}).superRefine((data, ctx) => {
+  if (data.scope === "requisition" && !data.jobId) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      message: "Job ID is required for requisition searches.",
+      path: ["jobId"],
+    });
+  }
+
+  if (data.scope === "talent-pool" && !data.queryText) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      message: "Search query is required for talent pool searches.",
+      path: ["queryText"],
+    });
+  }
+});
+
+export const updateSavedSearchSchema = z.object({
+  name: z.string().trim().min(1).max(100).optional(),
+  queryText: z.string().trim().min(1).optional(),
+  filters: candidateSearchFiltersSchema.optional(),
+  sorting: sortingSchema.optional(),
+}).refine(
+  (data) => Object.keys(data).length > 0,
+  { message: "At least one field must be provided for an update." },
+);
+
+/* Candidate Tag Validation */
+
+export const createCandidateTagSchema = z.object({
+  label: z
+    .string()
+    .trim()
+    .min(1, "Tag name is required.")
+    .max(100, "Tag name cannot exceed 100 characters."),
+});
+
+export const updateCandidateTagSchema = z.object({
+  label: z
+    .string()
+    .trim()
+    .min(1, "Tag name is required.")
+    .max(100, "Tag name cannot exceed 100 characters."),
+});
+
+export const candidateTagIdParamSchema = z.object({
+  tagId: z.string().trim().min(1, "Tag ID is required."),
+});
+

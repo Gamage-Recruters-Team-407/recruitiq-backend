@@ -9,17 +9,14 @@ export type CandidateSearchSortBy =
   | "lastActivity";
 
 export interface CandidateSearchFilters {
-  /** Composite match score range: 0–100 */
   minMatchScore?: number;
   maxMatchScore?: number;
 
   matchTier?: string;
   roleReadinessTier?: string;
 
-  /** Maximum permitted number of critical skill gaps */
   maxCriticalSkillGaps?: number;
 
-  /** Canonical skill names or IDs, depending on the agreed skill contract */
   skills?: string[];
   skillsOperator?: SkillMatchMode;
 
@@ -33,7 +30,6 @@ export interface CandidateSearchFilters {
   sourcingChannel?: string;
   aiConfidenceBand?: string;
 
-  /** Tenant-scoped candidate tags */
   tags?: string[];
 }
 
@@ -67,3 +63,55 @@ export interface TalentPoolSearchInput {
   pagination: CandidateSearchPagination;
   sorting?: CandidateSearchSorting;
 }
+
+export type SavedSearchScope = "requisition" | "talent-pool";
+
+export interface CreateSavedSearchInput {
+  name: string;
+  scope: SavedSearchScope;
+  jobId?: string;
+  queryText?: string;
+  filters: CandidateSearchFilters;
+  sorting?: CandidateSearchSorting;
+}
+
+export interface UpdateSavedSearchInput {
+  name?: string;
+  queryText?: string;
+  filters?: CandidateSearchFilters;
+  sorting?: CandidateSearchSorting;
+}
+
+export interface SavedCandidateSearch {
+  id: string;
+  companyId: string;
+  ownerUserId: string;
+  name: string;
+  scope: SavedSearchScope;
+  jobId?: string;
+  queryText?: string;
+  filters: CandidateSearchFilters;
+  sorting?: CandidateSearchSorting;
+  createdAt: string;
+  updatedAt: string;
+}
+
+/* Candidate Tags */
+
+export interface CreateCandidateTagInput {
+  label: string;
+}
+
+export interface UpdateCandidateTagInput {
+  label: string;
+}
+
+export interface CandidateTag {
+  id: string;
+  companyId: string;
+  label: string;
+  createdBy: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
