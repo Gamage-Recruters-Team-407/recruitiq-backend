@@ -5,13 +5,16 @@ import {
   CompanyHttpError,
   type AuthenticatedRequest,
 } from "./companies.types";
+import type { BrandingAssetType } from "./companies.upload";
 import {
   registerCompanySchema,
   updateCompanyProfileSchema,
 } from "./companies.validation";
 
 function getParamId(req: Request): string {
-  return Array.isArray(req.params.id) ? req.params.id[0] || "" : req.params.id || "";
+  return Array.isArray(req.params.id)
+    ? req.params.id[0] || ""
+    : req.params.id || "";
 }
 
 function handleError(res: Response, error: unknown): void {
@@ -126,6 +129,40 @@ export class CompaniesController {
       res.status(200).json({
         success: true,
         message: "Company profile updated successfully",
+        data: updated,
+      });
+    } catch (error) {
+      handleError(res, error);
+    }
+  }
+
+  // POST /api/companies/:id/logo & POST /api/companies/:id/banner
+  async uploadBrandingAsset(
+    req: AuthenticatedRequest,
+    res: Response,
+    assetType: BrandingAssetType
+  ): Promise<void> {
+    try {
+      if (!req.file) {
+        res.status(400).json({
+          success: false,
+          message: `Image file is required in form field 'file'`,
+        });
+        return;
+      }
+
+      const companyId = getParamId(req);
+      const assetUrl = `/uploads/branding/${req.file.filename}`;
+
+      const updated = await companiesService.updateBrandingAsset(
+        companyId,
+        assetType,
+        assetUrl
+      );
+
+      res.status(200).json({
+        success: true,
+        message: `Company ${assetType} uploaded successfully`,
         data: updated,
       });
     } catch (error) {

@@ -2,6 +2,7 @@
 import { Router } from "express";
 import { companiesController } from "./companies.controller";
 import { requireAuth, requireTenantAccess } from "./companies.middleware";
+import { handleBrandingUpload } from "./companies.upload";
 
 // Protected routes mounted at /api/companies
 export const companiesRouter = Router();
@@ -31,6 +32,24 @@ companiesRouter.patch(
   requireAuth,
   requireTenantAccess(["SUPER_ADMIN", "COMPANY_ADMIN"]),
   (req, res) => companiesController.updateCompanyProfile(req, res)
+);
+
+// POST /api/companies/:id/logo — Upload employer logo (PNG/JPG/WebP, max 2MB)
+companiesRouter.post(
+  "/:id/logo",
+  requireAuth,
+  requireTenantAccess(["SUPER_ADMIN", "COMPANY_ADMIN"]),
+  handleBrandingUpload("logo"),
+  (req, res) => companiesController.uploadBrandingAsset(req, res, "logo")
+);
+
+// POST /api/companies/:id/banner — Upload employer banner (PNG/JPG/WebP, max 5MB)
+companiesRouter.post(
+  "/:id/banner",
+  requireAuth,
+  requireTenantAccess(["SUPER_ADMIN", "COMPANY_ADMIN"]),
+  handleBrandingUpload("banner"),
+  (req, res) => companiesController.uploadBrandingAsset(req, res, "banner")
 );
 
 // Public routes mounted at /api/public/companies (consumed by DEV-03)
