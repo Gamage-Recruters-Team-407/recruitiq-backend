@@ -1,0 +1,2676 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "RecruitIQ DEV-16 — AI Candidate Ranking & Evaluation API",
+    "version": "1.0.0",
+    "summary": "Public Express REST API and internal FastAPI callback contract for DEV-16 AI Candidate Ranking & Evaluation.",
+    "description": "Implements SRS §12 (FR-EVL-001 through FR-EVL-008), AI-SPEC-05, §12.5 data model, §12.6 RBAC, §12.7 failure handling, and §24.3 error format.\n\n**Architectural invariants:**\n- AI scores and rankings are strictly advisory and immutable once created (BR-001, BR-016).\n- Human overrides are add-only audit records and never overwrite the AI baseline.\n- Blind screening removes identifying PII fields from JSON responses before leaving the server (AC-015).\n- Decision Profile responses keep AI scores and Human Interview Panel scores strictly separated and never blend them (FR-EVL-008).\n- Cross-tenant resource access fails closed with `404 Not Found`."
+  },
+  "servers": [
+    {
+      "url": "http://127.0.0.1:5000",
+      "description": "Local Express development server"
+    }
+  ],
+  "tags": [
+    {
+      "name": "Rankings",
+      "description": "AI-ranked candidate leaderboards and explicit recruiter-triggered re-scoring"
+    },
+    {
+      "name": "Evaluations",
+      "description": "Structured multi-criteria candidate evaluation scorecards and version history"
+    },
+    {
+      "name": "Overrides",
+      "description": "Human-in-the-Loop add-only evaluation overrides and calibration audit trail"
+    },
+    {
+      "name": "Questions",
+      "description": "AI-suggested role-specific interview focus question management"
+    },
+    {
+      "name": "Decision Profile",
+      "description": "Consolidated four-block AI + Human Interview Panel assessment summary (FR-EVL-008)"
+    },
+    {
+      "name": "Metadata",
+      "description": "Configuration-driven reference metadata (override reason codes)"
+    },
+    {
+      "name": "Internal Callbacks",
+      "description": "Service-to-service callbacks from the FastAPI AI Candidate Ranking service"
+    }
+  ],
+  "components": {
+    "securitySchemes": {
+      "BearerAuth": {
+        "type": "http",
+        "scheme": "bearer",
+        "bearerFormat": "JWT",
+        "description": "User session JWT issued by DEV-04 Authentication with tenant_id and actor role claims."
+      },
+      "ServiceJWT": {
+        "type": "http",
+        "scheme": "bearer",
+        "bearerFormat": "JWT",
+        "description": "Internal service-to-service JWT issued for FastAPI AI Candidate Ranking callbacks. Holds no credentials for terminal Hire/Reject endpoints (BR-001)."
+      }
+    },
+    "parameters": {
+      "JobIdParam": {
+        "name": "id",
+        "in": "path",
+        "required": true,
+        "description": "Job requisition identifier (MongoDB 24-hex ObjectId, RFC 4122 UUID, or deterministic entity ID).",
+        "schema": {
+          "$ref": "#/components/schemas/EntityId"
+        },
+        "example": "job-bi-001"
+      },
+      "EvaluationIdParam": {
+        "name": "id",
+        "in": "path",
+        "required": true,
+        "description": "Candidate evaluation identifier.",
+        "schema": {
+          "$ref": "#/components/schemas/EntityId"
+        },
+        "example": "eval-c-1042-v1"
+      },
+      "QuestionIdParam": {
+        "name": "qid",
+        "in": "path",
+        "required": true,
+        "description": "Suggested interview question identifier within the evaluation.",
+        "schema": {
+          "$ref": "#/components/schemas/EntityId"
+        },
+        "example": "q-c-1042-1"
+      },
+      "ApplicationIdParam": {
+        "name": "id",
+        "in": "path",
+        "required": true,
+        "description": "Job application identifier.",
+        "schema": {
+          "$ref": "#/components/schemas/EntityId"
+        },
+        "example": "app-c-1042"
+      }
+    },
+    "responses": {
+      "BadRequest400": {
+        "description": "Request validation failed (invalid params, query, or body).",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/ApiErrorResponse"
+            },
+            "example": {
+              "error": {
+                "code": "VALIDATION_ERROR",
+                "message": "question text is required when status is EDITED",
+                "referenceId": "req-20261229-4001"
+              }
+            }
+          }
+        }
+      },
+      "Unauthorized401": {
+        "description": "Missing, expired, or invalid JWT authentication token.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/ApiErrorResponse"
+            },
+            "example": {
+              "error": {
+                "code": "UNAUTHORIZED",
+                "message": "Authentication required",
+                "referenceId": "req-20261229-4010"
+              }
+            }
+          }
+        }
+      },
+      "Forbidden403": {
+        "description": "Authenticated user role or job assignment does not permit this action (SRS §12.6).",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/ApiErrorResponse"
+            },
+            "example": {
+              "error": {
+                "code": "FORBIDDEN",
+                "message": "You do not have permission to perform this action",
+                "referenceId": "req-20261229-4030"
+              }
+            }
+          }
+        }
+      },
+      "NotFound404": {
+        "description": "Resource not found or belongs to another tenant (cross-tenant isolation fails closed with 404).",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/ApiErrorResponse"
+            },
+            "example": {
+              "error": {
+                "code": "NOT_FOUND",
+                "message": "Requested resource was not found",
+                "referenceId": "req-20261229-4040"
+              }
+            }
+          }
+        }
+      },
+      "Conflict409": {
+        "description": "Conflict with current resource state (e.g., evaluation is locked because the hiring decision is final).",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/ApiErrorResponse"
+            },
+            "example": {
+              "error": {
+                "code": "EVALUATION_LOCKED",
+                "message": "This evaluation is locked because the hiring decision is final",
+                "referenceId": "req-20261229-4090"
+              }
+            }
+          }
+        }
+      },
+      "TooManyRequests429": {
+        "description": "Rate limit exceeded on write or rescore endpoints.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/ApiErrorResponse"
+            },
+            "example": {
+              "error": {
+                "code": "RATE_LIMITED",
+                "message": "Too many requests; please retry shortly",
+                "referenceId": "req-20261229-4290"
+              }
+            }
+          }
+        }
+      },
+      "InternalServerError500": {
+        "description": "Unexpected server error. Contains referenceId only; never exposes stack traces.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/ApiErrorResponse"
+            },
+            "example": {
+              "error": {
+                "code": "INTERNAL_SERVER_ERROR",
+                "message": "An unexpected error occurred",
+                "referenceId": "req-20261229-5000"
+              }
+            }
+          }
+        }
+      }
+    },
+    "schemas": {
+      "EntityId": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 128,
+        "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]*$"
+      },
+      "IsoDateTime": {
+        "type": "string",
+        "format": "date-time"
+      },
+      "ReasonCodeValue": {
+        "type": "string",
+        "minLength": 2,
+        "maxLength": 64,
+        "pattern": "^[A-Z][A-Z0-9_]*$"
+      },
+      "MatchTier": {
+        "type": "string",
+        "enum": ["STRONG_FIT", "GOOD_FIT", "PARTIAL_FIT", "LOW_FIT"]
+      },
+      "MatchStatus": {
+        "type": "string",
+        "enum": [
+          "PENDING",
+          "IN_PROGRESS",
+          "COMPLETED",
+          "FALLBACK_COMPLETED",
+          "OUTDATED_BENCHMARK",
+          "FAILED"
+        ]
+      },
+      "EvaluationStatus": {
+        "type": "string",
+        "enum": [
+          "PENDING",
+          "IN_PROGRESS",
+          "COMPLETED",
+          "FALLBACK_COMPLETED",
+          "OUTDATED_BENCHMARK",
+          "FAILED"
+        ]
+      },
+      "EngineMode": {
+        "type": "string",
+        "enum": ["SEMANTIC_AI", "RULE_FALLBACK"]
+      },
+      "EvidenceMatchType": {
+        "type": "string",
+        "enum": ["EXACT", "SEMANTIC", "PARTIAL"]
+      },
+      "ReadinessTier": {
+        "type": "string",
+        "enum": [
+          "ROLE_READY",
+          "NEAR_READY_TRAINABLE",
+          "DEVELOPING_FIT",
+          "SIGNIFICANT_GAP"
+        ]
+      },
+      "GapStatus": {
+        "type": "string",
+        "enum": [
+          "FULLY_MET",
+          "TRANSFERABLE_ADJACENT",
+          "PROFICIENCY_DEFICIT",
+          "MISSING"
+        ]
+      },
+      "GapSeverityTier": {
+        "type": "string",
+        "enum": ["CRITICAL", "MODERATE", "MINOR"]
+      },
+      "RampUpEstimate": {
+        "type": "string",
+        "enum": ["SHORT", "MEDIUM", "LONG"]
+      },
+      "ProficiencyLevel": {
+        "type": "string",
+        "enum": [
+          "BEGINNER_FAMILIAR",
+          "INTERMEDIATE_WORKING",
+          "ADVANCED_PROFICIENT",
+          "EXPERT_LEAD"
+        ]
+      },
+      "EvidenceStatus": {
+        "type": "string",
+        "enum": [
+          "VERIFIED_IN_CV",
+          "NOT_EVIDENCED_IN_CV",
+          "CONFIRMED_MISSING"
+        ]
+      },
+      "ConfidenceBand": {
+        "type": "string",
+        "enum": ["HIGH", "MEDIUM", "LOW"]
+      },
+      "OverrideRating": {
+        "type": "string",
+        "enum": ["STRONG_FIT", "GOOD_FIT", "HOLD", "NOT_SUITABLE"]
+      },
+      "QuestionStatus": {
+        "type": "string",
+        "enum": ["SUGGESTED", "ADOPTED", "EDITED", "DISMISSED"]
+      },
+      "QuestionPatchStatus": {
+        "type": "string",
+        "enum": ["ADOPTED", "EDITED", "DISMISSED"]
+      },
+      "DimensionKey": {
+        "type": "string",
+        "enum": [
+          "CORE_TECHNICAL_COMPETENCE",
+          "PRACTICAL_EXPERIENCE_DEPTH",
+          "SENIORITY_LEADERSHIP_FIT",
+          "DOMAIN_INDUSTRY_ALIGNMENT",
+          "ACADEMIC_CERTIFICATION_READINESS",
+          "CAREER_PROGRESSION_CONSISTENCY"
+        ]
+      },
+      "ScoreScale": {
+        "type": "string",
+        "enum": ["ZERO_TO_100", "ONE_TO_FIVE"]
+      },
+      "ActorRole": {
+        "type": "string",
+        "enum": [
+          "CANDIDATE",
+          "RECRUITER",
+          "HIRING_MANAGER",
+          "INTERVIEWER",
+          "COMPANY_ADMIN",
+          "SUPER_ADMIN"
+        ]
+      },
+      "LeaderboardSortField": {
+        "type": "string",
+        "enum": ["rank", "score", "confidence", "readiness"]
+      },
+      "SortOrder": {
+        "type": "string",
+        "enum": ["asc", "desc"]
+      },
+      "EvaluationTrigger": {
+        "type": "string",
+        "enum": [
+          "INITIAL_EVALUATION",
+          "NEW_CV_SNAPSHOT",
+          "REQUIREMENT_CHANGED",
+          "POLICY_CHANGED",
+          "MANUAL_RESCORE"
+        ]
+      },
+      "AppliedWeights": {
+        "type": "object",
+        "additionalProperties": false,
+        "description": "Pillar weights applied by DEV-15; non-negative integers summing to 100 (BR-004).",
+        "required": ["skills", "experience", "domain", "education"],
+        "properties": {
+          "skills": { "type": "integer", "minimum": 0, "maximum": 100 },
+          "experience": { "type": "integer", "minimum": 0, "maximum": 100 },
+          "domain": { "type": "integer", "minimum": 0, "maximum": 100 },
+          "education": { "type": "integer", "minimum": 0, "maximum": 100 }
+        }
+      },
+      "EvidenceItem": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["job_skill", "match_type", "cv_section", "verbatim_snippet"],
+        "properties": {
+          "evidence_id": {
+            "oneOf": [
+              { "$ref": "#/components/schemas/EntityId" },
+              { "type": "null" }
+            ]
+          },
+          "job_skill": { "type": "string", "minLength": 1, "maxLength": 200 },
+          "match_type": { "$ref": "#/components/schemas/EvidenceMatchType" },
+          "cv_section": { "type": "string", "minLength": 1, "maxLength": 120 },
+          "verbatim_snippet": { "type": "string", "minLength": 1, "maxLength": 1000 },
+          "source_label": { "type": "string", "minLength": 1, "maxLength": 120 },
+          "similarity_score": { "type": ["number", "null"], "minimum": 0, "maximum": 1 }
+        }
+      },
+      "SemanticMatchResult": {
+        "type": "object",
+        "additionalProperties": false,
+        "description": "Upstream DEV-15 semantic matching output (SRS §11.6).",
+        "required": [
+          "match_id",
+          "tenant_id",
+          "application_id",
+          "job_id",
+          "requirement_version",
+          "cv_snapshot_id",
+          "composite_score",
+          "match_tier",
+          "score_skills",
+          "score_exp",
+          "score_domain",
+          "score_edu",
+          "applied_weights_json",
+          "semantic_cosine_score",
+          "mandatory_met_count",
+          "mandatory_total_count",
+          "confidence_score",
+          "evidence_items_json",
+          "model_version",
+          "engine_mode",
+          "match_status",
+          "computed_at"
+        ],
+        "properties": {
+          "match_id": { "$ref": "#/components/schemas/EntityId" },
+          "tenant_id": { "$ref": "#/components/schemas/EntityId" },
+          "application_id": { "$ref": "#/components/schemas/EntityId" },
+          "job_id": { "$ref": "#/components/schemas/EntityId" },
+          "requirement_version": { "type": "integer", "minimum": 1 },
+          "cv_snapshot_id": { "$ref": "#/components/schemas/EntityId" },
+          "composite_score": { "type": "number", "minimum": 0, "maximum": 100 },
+          "match_tier": { "$ref": "#/components/schemas/MatchTier" },
+          "score_skills": { "type": "number", "minimum": 0, "maximum": 100 },
+          "score_exp": { "type": "number", "minimum": 0, "maximum": 100 },
+          "score_domain": { "type": "number", "minimum": 0, "maximum": 100 },
+          "score_edu": { "type": "number", "minimum": 0, "maximum": 100 },
+          "applied_weights_json": { "$ref": "#/components/schemas/AppliedWeights" },
+          "semantic_cosine_score": { "type": "number", "minimum": 0, "maximum": 1 },
+          "mandatory_met_count": { "type": "integer", "minimum": 0 },
+          "mandatory_total_count": { "type": "integer", "minimum": 0 },
+          "confidence_score": { "type": "number", "minimum": 0, "maximum": 1 },
+          "evidence_items_json": {
+            "type": "array",
+            "items": { "$ref": "#/components/schemas/EvidenceItem" }
+          },
+          "model_version": { "type": "string", "minLength": 1, "maxLength": 128 },
+          "engine_mode": { "$ref": "#/components/schemas/EngineMode" },
+          "match_status": { "$ref": "#/components/schemas/MatchStatus" },
+          "computed_at": { "$ref": "#/components/schemas/IsoDateTime" }
+        }
+      },
+      "UpskillingPlan": {
+        "type": "object",
+        "properties": {
+          "learning_topics": {
+            "type": "array",
+            "items": { "type": "string", "minLength": 1, "maxLength": 300 }
+          },
+          "practical_projects": {
+            "type": "array",
+            "items": { "type": "string", "minLength": 1, "maxLength": 300 }
+          },
+          "certification_targets": {
+            "type": "array",
+            "items": { "type": "string", "minLength": 1, "maxLength": 200 }
+          },
+          "recommended_pathway": { "type": "string", "minLength": 1, "maxLength": 1000 }
+        }
+      },
+      "SkillGapItem": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "gap_item_id",
+          "canonical_skill_id",
+          "gap_status",
+          "target_level",
+          "actual_level",
+          "severity_tier",
+          "ramp_up_est"
+        ],
+        "properties": {
+          "gap_item_id": { "$ref": "#/components/schemas/EntityId" },
+          "canonical_skill_id": { "$ref": "#/components/schemas/EntityId" },
+          "skill_name": { "type": ["string", "null"], "minLength": 1, "maxLength": 200 },
+          "is_mandatory": { "type": "boolean", "default": false },
+          "gap_status": { "$ref": "#/components/schemas/GapStatus" },
+          "target_level": { "$ref": "#/components/schemas/ProficiencyLevel" },
+          "actual_level": {
+            "oneOf": [
+              { "$ref": "#/components/schemas/ProficiencyLevel" },
+              { "type": "null" }
+            ]
+          },
+          "severity_tier": {
+            "oneOf": [
+              { "$ref": "#/components/schemas/GapSeverityTier" },
+              { "type": "null" }
+            ]
+          },
+          "ramp_up_est": {
+            "oneOf": [
+              { "$ref": "#/components/schemas/RampUpEstimate" },
+              { "type": "null" }
+            ]
+          },
+          "transferable_from_skill": {
+            "type": ["string", "null"],
+            "minLength": 1,
+            "maxLength": 200
+          },
+          "upskilling_plan_json": {
+            "oneOf": [
+              { "$ref": "#/components/schemas/UpskillingPlan" },
+              { "type": "null" }
+            ]
+          }
+        }
+      },
+      "SkillGapReport": {
+        "type": "object",
+        "additionalProperties": false,
+        "description": "Upstream DEV-17 skill gap diagnostic report (SRS §13.5).",
+        "required": [
+          "gap_report_id",
+          "tenant_id",
+          "application_id",
+          "candidate_id",
+          "job_id",
+          "requirement_version",
+          "readiness_index_score",
+          "readiness_tier",
+          "mandatory_coverage_pct",
+          "critical_cnt",
+          "moderate_cnt",
+          "minor_cnt",
+          "candidate_visible_at",
+          "gap_items",
+          "computed_at"
+        ],
+        "properties": {
+          "gap_report_id": { "$ref": "#/components/schemas/EntityId" },
+          "tenant_id": { "$ref": "#/components/schemas/EntityId" },
+          "application_id": {
+            "oneOf": [
+              { "$ref": "#/components/schemas/EntityId" },
+              { "type": "null" }
+            ]
+          },
+          "candidate_id": { "$ref": "#/components/schemas/EntityId" },
+          "job_id": { "$ref": "#/components/schemas/EntityId" },
+          "requirement_version": { "type": "integer", "minimum": 1 },
+          "readiness_index_score": { "type": "number", "minimum": 0, "maximum": 100 },
+          "readiness_tier": { "$ref": "#/components/schemas/ReadinessTier" },
+          "mandatory_coverage_pct": { "type": "number", "minimum": 0, "maximum": 100 },
+          "critical_cnt": { "type": "integer", "minimum": 0 },
+          "moderate_cnt": { "type": "integer", "minimum": 0 },
+          "minor_cnt": { "type": "integer", "minimum": 0 },
+          "candidate_visible_at": {
+            "oneOf": [
+              { "$ref": "#/components/schemas/IsoDateTime" },
+              { "type": "null" }
+            ]
+          },
+          "gap_items": {
+            "type": "array",
+            "items": { "$ref": "#/components/schemas/SkillGapItem" }
+          },
+          "computed_at": { "$ref": "#/components/schemas/IsoDateTime" }
+        }
+      },
+      "ModelRegistryConfig": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "llm_provider",
+          "llm_model_version",
+          "reranker_model_version",
+          "prompt_template_version"
+        ],
+        "properties": {
+          "llm_provider": { "type": "string", "minLength": 1, "maxLength": 64 },
+          "llm_model_version": { "type": "string", "minLength": 1, "maxLength": 128 },
+          "reranker_model_version": { "type": "string", "minLength": 1, "maxLength": 128 },
+          "prompt_template_version": { "type": "string", "minLength": 1, "maxLength": 64 },
+          "kill_switch_active": { "type": "boolean", "default": false },
+          "ranking_enabled": { "type": "boolean", "default": true },
+          "evaluation_enabled": { "type": "boolean", "default": true },
+          "zero_retention_approved": { "type": "boolean", "default": false }
+        }
+      },
+      "TenantPolicyConfig": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["tenant_id", "policy_version"],
+        "properties": {
+          "tenant_id": { "$ref": "#/components/schemas/EntityId" },
+          "policy_version": { "type": "string", "minLength": 1, "maxLength": 64 },
+          "blind_mode_enabled": { "type": "boolean", "default": false },
+          "blind_policy_version": { "type": ["string", "null"], "minLength": 1, "maxLength": 64 },
+          "unmask_stage": { "type": "string", "minLength": 1, "maxLength": 64, "default": "SHORTLISTED" },
+          "strict_academic_anonymization": { "type": "boolean", "default": false },
+          "confidence_alert_threshold": { "type": "number", "minimum": 0, "maximum": 1, "default": 0.7 },
+          "dimension_score_scale": { "$ref": "#/components/schemas/ScoreScale", "default": "ZERO_TO_100" },
+          "mandatory_penalty_cap_enabled": { "type": "boolean", "default": true },
+          "mandatory_penalty_cap_score": { "type": "number", "minimum": 0, "maximum": 100, "default": 69 },
+          "interview_questions_enabled": { "type": "boolean", "default": true },
+          "hiring_manager_override_allowed": { "type": "boolean", "default": true },
+          "model_registry": {
+            "oneOf": [
+              { "$ref": "#/components/schemas/ModelRegistryConfig" },
+              { "type": "null" }
+            ]
+          }
+        }
+      },
+      "ApplicationStageContext": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "tenant_id",
+          "application_id",
+          "job_id",
+          "candidate_id",
+          "current_stage",
+          "finalized_at"
+        ],
+        "properties": {
+          "tenant_id": { "$ref": "#/components/schemas/EntityId" },
+          "application_id": { "$ref": "#/components/schemas/EntityId" },
+          "job_id": { "$ref": "#/components/schemas/EntityId" },
+          "candidate_id": { "$ref": "#/components/schemas/EntityId" },
+          "current_stage": { "type": "string", "minLength": 1, "maxLength": 64 },
+          "is_final_decision": { "type": "boolean", "default": false },
+          "finalized_at": {
+            "oneOf": [
+              { "$ref": "#/components/schemas/IsoDateTime" },
+              { "type": "null" }
+            ]
+          },
+          "assigned_recruiter_ids": {
+            "type": "array",
+            "items": { "$ref": "#/components/schemas/EntityId" }
+          },
+          "assigned_hiring_manager_ids": {
+            "type": "array",
+            "items": { "$ref": "#/components/schemas/EntityId" }
+          },
+          "assigned_interviewer_ids": {
+            "type": "array",
+            "items": { "$ref": "#/components/schemas/EntityId" }
+          }
+        }
+      },
+      "PanelScorecardSummary": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "tenant_id",
+          "application_id",
+          "completed_interviews_count",
+          "average_rating",
+          "last_submitted_at"
+        ],
+        "properties": {
+          "tenant_id": { "$ref": "#/components/schemas/EntityId" },
+          "application_id": { "$ref": "#/components/schemas/EntityId" },
+          "completed_interviews_count": { "type": "integer", "minimum": 0 },
+          "average_rating": { "type": ["number", "null"], "minimum": 1, "maximum": 5 },
+          "recommendation_summary": { "type": ["string", "null"], "maxLength": 500 },
+          "dimension_averages": {
+            "type": "object",
+            "additionalProperties": { "type": "number", "minimum": 1, "maximum": 5 }
+          },
+          "last_submitted_at": {
+            "oneOf": [
+              { "$ref": "#/components/schemas/IsoDateTime" },
+              { "type": "null" }
+            ]
+          }
+        }
+      },
+      "RoleCapabilities": {
+        "type": "object",
+        "additionalProperties": false,
+        "description": "Server-derived UI affordance flags matching SRS §12.6 RBAC (UI hints only; API enforces RBAC).",
+        "required": [
+          "can_view_scorecard",
+          "can_view_questions",
+          "can_edit_questions",
+          "can_override",
+          "can_view_history",
+          "can_rescore",
+          "can_view_unmasked_pii",
+          "is_audit_only"
+        ],
+        "properties": {
+          "can_view_scorecard": { "type": "boolean" },
+          "can_view_questions": { "type": "boolean" },
+          "can_edit_questions": { "type": "boolean" },
+          "can_override": { "type": "boolean" },
+          "can_view_history": { "type": "boolean" },
+          "can_rescore": { "type": "boolean" },
+          "can_view_unmasked_pii": { "type": "boolean" },
+          "is_audit_only": { "type": "boolean" }
+        }
+      },
+      "EvidenceReference": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["evidence_id", "cv_section", "verbatim_snippet"],
+        "properties": {
+          "evidence_id": { "$ref": "#/components/schemas/EntityId" },
+          "cv_section": { "type": "string", "minLength": 1, "maxLength": 120 },
+          "verbatim_snippet": { "type": "string", "minLength": 1, "maxLength": 1000 },
+          "source_label": { "type": "string", "minLength": 1, "maxLength": 120 }
+        }
+      },
+      "EvidenceRefItem": {
+        "oneOf": [
+          { "type": "string", "minLength": 1, "maxLength": 200 },
+          { "$ref": "#/components/schemas/EvidenceReference" }
+        ]
+      },
+      "RankComponents": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "semantic_composite_score",
+          "mandatory_coverage_ratio",
+          "readiness_index_score"
+        ],
+        "properties": {
+          "semantic_composite_score": { "type": "number", "minimum": 0, "maximum": 100 },
+          "mandatory_coverage_ratio": { "type": "number", "minimum": 0, "maximum": 1 },
+          "readiness_index_score": { "type": "number", "minimum": 0, "maximum": 100 },
+          "proficiency_depth_score": { "type": ["number", "null"], "minimum": 0, "maximum": 100 },
+          "rerank_score": { "type": ["number", "null"], "minimum": 0, "maximum": 1 },
+          "rerank_alpha": { "type": "number", "minimum": 0, "maximum": 1, "default": 0.15 },
+          "penalty_cap_applied": { "type": "boolean", "default": false },
+          "penalty_cap_value": { "type": ["number", "null"], "minimum": 0, "maximum": 100 },
+          "tiebreak_version": { "type": "string", "minLength": 1, "maxLength": 32, "default": "1.0.0" },
+          "tiebreak_keys": {
+            "type": "array",
+            "items": {
+              "oneOf": [{ "type": "number" }, { "type": "string" }]
+            }
+          }
+        }
+      },
+      "DimensionScore": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["dimension", "score", "scale", "explanation", "evidence_refs"],
+        "properties": {
+          "dimension": { "$ref": "#/components/schemas/DimensionKey" },
+          "label": { "type": "string", "minLength": 1, "maxLength": 120 },
+          "score": { "type": "number", "minimum": 0, "maximum": 100 },
+          "scale": { "$ref": "#/components/schemas/ScoreScale" },
+          "explanation": { "type": "string", "minLength": 1, "maxLength": 1000 },
+          "evidence_refs": {
+            "type": "array",
+            "items": { "$ref": "#/components/schemas/EvidenceRefItem" }
+          }
+        }
+      },
+      "StrengthItem": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["text", "evidence_refs"],
+        "properties": {
+          "text": { "type": "string", "minLength": 1, "maxLength": 500 },
+          "evidence_refs": {
+            "type": "array",
+            "items": { "$ref": "#/components/schemas/EvidenceRefItem" }
+          }
+        }
+      },
+      "RiskItem": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["text", "evidence_refs"],
+        "properties": {
+          "text": { "type": "string", "minLength": 1, "maxLength": 500 },
+          "severity": { "$ref": "#/components/schemas/GapSeverityTier", "default": "MODERATE" },
+          "evidence_refs": {
+            "type": "array",
+            "items": { "$ref": "#/components/schemas/EvidenceRefItem" }
+          }
+        }
+      },
+      "VerificationFlag": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["flag_type", "text", "evidence_refs"],
+        "properties": {
+          "flag_type": { "type": "string", "minLength": 1, "maxLength": 100 },
+          "text": { "type": "string", "minLength": 1, "maxLength": 500 },
+          "evidence_refs": {
+            "type": "array",
+            "items": { "$ref": "#/components/schemas/EvidenceRefItem" }
+          }
+        }
+      },
+      "RisksAndFlags": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["risks", "verification_flags"],
+        "properties": {
+          "risks": {
+            "type": "array",
+            "items": { "$ref": "#/components/schemas/RiskItem" }
+          },
+          "verification_flags": {
+            "type": "array",
+            "items": { "$ref": "#/components/schemas/VerificationFlag" }
+          }
+        }
+      },
+      "ProficiencyInference": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "skill_id",
+          "target_level",
+          "inferred_level",
+          "recency_tag",
+          "evidence_status",
+          "justification",
+          "confidence"
+        ],
+        "properties": {
+          "skill_id": { "$ref": "#/components/schemas/EntityId" },
+          "skill_name": { "type": ["string", "null"], "minLength": 1, "maxLength": 200 },
+          "target_level": { "$ref": "#/components/schemas/ProficiencyLevel" },
+          "inferred_level": {
+            "oneOf": [
+              { "$ref": "#/components/schemas/ProficiencyLevel" },
+              { "type": "null" }
+            ]
+          },
+          "recency_tag": { "type": "string", "minLength": 1, "maxLength": 64 },
+          "evidence_status": { "$ref": "#/components/schemas/EvidenceStatus" },
+          "justification": { "type": "string", "minLength": 1, "maxLength": 1000 },
+          "confidence": { "$ref": "#/components/schemas/ConfidenceBand" },
+          "evidence_refs": {
+            "type": "array",
+            "items": { "$ref": "#/components/schemas/EvidenceRefItem" }
+          }
+        }
+      },
+      "SuggestedQuestion": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "question",
+          "target_skill",
+          "rationale",
+          "strong_answer_indicators",
+          "status"
+        ],
+        "properties": {
+          "id": { "$ref": "#/components/schemas/EntityId" },
+          "question": { "type": "string", "minLength": 1, "maxLength": 1000 },
+          "target_skill": { "type": "string", "minLength": 1, "maxLength": 200 },
+          "rationale": { "type": "string", "minLength": 1, "maxLength": 500 },
+          "strong_answer_indicators": {
+            "type": "array",
+            "items": { "type": "string", "minLength": 1, "maxLength": 400 }
+          },
+          "status": { "$ref": "#/components/schemas/QuestionStatus" }
+        }
+      },
+      "ComparativeDeltaAttributes": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "rank_percentile": { "type": ["number", "null"], "minimum": 0, "maximum": 100 },
+          "score_vs_job_median": { "type": ["number", "null"], "minimum": -100, "maximum": 100 },
+          "score_vs_top_candidate": { "type": ["number", "null"], "minimum": -100, "maximum": 0 },
+          "mandatory_coverage_pct": { "type": "number", "minimum": 0, "maximum": 100, "default": 0 },
+          "critical_gap_count": { "type": "integer", "minimum": 0, "default": 0 },
+          "moderate_gap_count": { "type": "integer", "minimum": 0, "default": 0 },
+          "minor_gap_count": { "type": "integer", "minimum": 0, "default": 0 },
+          "top_differentiators": {
+            "type": "array",
+            "items": { "type": "string", "minLength": 1, "maxLength": 300 }
+          },
+          "key_tradeoffs": {
+            "type": "array",
+            "items": { "type": "string", "minLength": 1, "maxLength": 300 }
+          }
+        }
+      },
+      "EvaluationOverride": {
+        "type": "object",
+        "additionalProperties": false,
+        "description": "Add-only Human-in-the-Loop override record (FR-EVL-007, BR-016).",
+        "required": [
+          "override_id",
+          "evaluation_id",
+          "tenant_id",
+          "override_rating",
+          "reason_code",
+          "commentary",
+          "overridden_by",
+          "actor_role",
+          "overridden_at",
+          "audit_log_id"
+        ],
+        "properties": {
+          "override_id": { "$ref": "#/components/schemas/EntityId" },
+          "evaluation_id": { "$ref": "#/components/schemas/EntityId" },
+          "tenant_id": { "$ref": "#/components/schemas/EntityId" },
+          "override_rating": { "$ref": "#/components/schemas/OverrideRating" },
+          "reason_code": { "$ref": "#/components/schemas/ReasonCodeValue" },
+          "commentary": { "type": ["string", "null"], "maxLength": 2000 },
+          "overridden_by": { "$ref": "#/components/schemas/EntityId" },
+          "actor_role": { "$ref": "#/components/schemas/ActorRole" },
+          "overridden_at": { "$ref": "#/components/schemas/IsoDateTime" },
+          "audit_log_id": { "$ref": "#/components/schemas/EntityId" }
+        }
+      },
+      "CandidateEvaluation": {
+        "type": "object",
+        "additionalProperties": false,
+        "description": "Immutable AI candidate evaluation scorecard (SRS §12.5 + BR-007).",
+        "required": [
+          "evaluation_id",
+          "tenant_id",
+          "application_id",
+          "match_id",
+          "gap_report_id",
+          "cv_snapshot_id",
+          "requirement_version",
+          "scoring_policy_version",
+          "evaluation_version",
+          "status",
+          "rank_position",
+          "composite_compatibility_score",
+          "match_tier",
+          "rank_components_json",
+          "candidate_label",
+          "executive_summary",
+          "dimension_scores_json",
+          "strengths_json",
+          "risks_and_flags_json",
+          "proficiency_inferences_json",
+          "suggested_questions_json",
+          "evaluation_confidence",
+          "confidence_band",
+          "low_confidence_alert_flag",
+          "confidence_reasons",
+          "comparative_delta_attributes",
+          "blind_mode_applied",
+          "blind_policy_version",
+          "prompt_model_version",
+          "prompt_hash",
+          "reranker_version",
+          "schema_version",
+          "human_override_flag",
+          "idempotency_key",
+          "locked_at",
+          "created_at"
+        ],
+        "properties": {
+          "evaluation_id": { "$ref": "#/components/schemas/EntityId" },
+          "tenant_id": { "$ref": "#/components/schemas/EntityId" },
+          "application_id": { "$ref": "#/components/schemas/EntityId" },
+          "job_id": { "$ref": "#/components/schemas/EntityId" },
+          "match_id": { "$ref": "#/components/schemas/EntityId" },
+          "gap_report_id": { "$ref": "#/components/schemas/EntityId" },
+          "cv_snapshot_id": { "$ref": "#/components/schemas/EntityId" },
+          "requirement_version": { "type": "integer", "minimum": 1 },
+          "scoring_policy_version": { "type": "string", "minLength": 1, "maxLength": 64 },
+          "evaluation_version": { "type": "integer", "minimum": 1 },
+          "status": { "$ref": "#/components/schemas/EvaluationStatus" },
+          "rank_position": { "type": ["integer", "null"], "minimum": 1 },
+          "composite_compatibility_score": { "type": "number", "minimum": 0, "maximum": 100 },
+          "match_tier": { "$ref": "#/components/schemas/MatchTier" },
+          "rank_components_json": { "$ref": "#/components/schemas/RankComponents" },
+          "candidate_label": { "type": "string", "minLength": 1, "maxLength": 128 },
+          "candidate_display_name": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 200,
+            "description": "Omitted completely when blind_mode_applied is true (AC-015)."
+          },
+          "executive_summary": { "type": "string", "maxLength": 3000 },
+          "dimension_scores_json": {
+            "type": "array",
+            "items": { "$ref": "#/components/schemas/DimensionScore" }
+          },
+          "strengths_json": {
+            "type": "array",
+            "maxItems": 5,
+            "items": { "$ref": "#/components/schemas/StrengthItem" }
+          },
+          "risks_and_flags_json": { "$ref": "#/components/schemas/RisksAndFlags" },
+          "proficiency_inferences_json": {
+            "type": "array",
+            "items": { "$ref": "#/components/schemas/ProficiencyInference" }
+          },
+          "suggested_questions_json": {
+            "type": "array",
+            "items": { "$ref": "#/components/schemas/SuggestedQuestion" }
+          },
+          "evaluation_confidence": { "type": "number", "minimum": 0, "maximum": 1 },
+          "confidence_band": { "$ref": "#/components/schemas/ConfidenceBand" },
+          "low_confidence_alert_flag": { "type": "boolean" },
+          "confidence_reasons": {
+            "type": "array",
+            "items": { "type": "string", "minLength": 1, "maxLength": 300 }
+          },
+          "comparative_delta_attributes": {
+            "$ref": "#/components/schemas/ComparativeDeltaAttributes"
+          },
+          "blind_mode_applied": { "type": "boolean" },
+          "blind_policy_version": { "type": ["string", "null"], "minLength": 1, "maxLength": 64 },
+          "unmask_stage": { "type": ["string", "null"], "minLength": 1, "maxLength": 64 },
+          "academic_masked": { "type": "boolean" },
+          "prompt_model_version": { "type": "string", "minLength": 1, "maxLength": 128 },
+          "prompt_hash": { "type": "string", "minLength": 1, "maxLength": 128 },
+          "reranker_version": { "type": "string", "minLength": 1, "maxLength": 128 },
+          "schema_version": { "type": "string", "minLength": 1, "maxLength": 32 },
+          "human_override_flag": { "type": "boolean" },
+          "latest_override": {
+            "oneOf": [
+              { "$ref": "#/components/schemas/EvaluationOverride" },
+              { "type": "null" }
+            ]
+          },
+          "capabilities": { "$ref": "#/components/schemas/RoleCapabilities" },
+          "idempotency_key": { "type": "string", "minLength": 1, "maxLength": 256 },
+          "locked_at": {
+            "oneOf": [
+              { "$ref": "#/components/schemas/IsoDateTime" },
+              { "type": "null" }
+            ]
+          },
+          "created_at": { "$ref": "#/components/schemas/IsoDateTime" }
+        }
+      },
+      "RankedCandidate": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "rank_position",
+          "evaluation_id",
+          "application_id",
+          "candidate_label",
+          "status",
+          "composite_compatibility_score",
+          "match_tier",
+          "mandatory_met_count",
+          "mandatory_total_count",
+          "critical_cnt",
+          "readiness_index_score",
+          "readiness_tier",
+          "evaluation_confidence",
+          "confidence_band",
+          "low_confidence_alert_flag",
+          "human_override_flag",
+          "blind_mode_applied"
+        ],
+        "properties": {
+          "rank_position": { "type": ["integer", "null"], "minimum": 1 },
+          "evaluation_id": { "$ref": "#/components/schemas/EntityId" },
+          "application_id": { "$ref": "#/components/schemas/EntityId" },
+          "candidate_label": { "type": "string", "minLength": 1, "maxLength": 128 },
+          "candidate_display_name": { "type": "string", "minLength": 1, "maxLength": 200 },
+          "status": { "$ref": "#/components/schemas/EvaluationStatus" },
+          "composite_compatibility_score": { "type": "number", "minimum": 0, "maximum": 100 },
+          "match_tier": { "$ref": "#/components/schemas/MatchTier" },
+          "mandatory_met_count": { "type": "integer", "minimum": 0 },
+          "mandatory_total_count": { "type": "integer", "minimum": 0 },
+          "critical_cnt": { "type": "integer", "minimum": 0 },
+          "moderate_cnt": { "type": "integer", "minimum": 0, "default": 0 },
+          "minor_cnt": { "type": "integer", "minimum": 0, "default": 0 },
+          "readiness_index_score": { "type": "number", "minimum": 0, "maximum": 100 },
+          "readiness_tier": { "$ref": "#/components/schemas/ReadinessTier" },
+          "years_relevant_experience": { "type": ["number", "null"], "minimum": 0, "maximum": 80 },
+          "current_stage": { "type": "string", "minLength": 1, "maxLength": 64 },
+          "evaluation_confidence": { "type": "number", "minimum": 0, "maximum": 1 },
+          "confidence_band": { "$ref": "#/components/schemas/ConfidenceBand" },
+          "low_confidence_alert_flag": { "type": "boolean" },
+          "human_override_flag": { "type": "boolean" },
+          "latest_override_rating": {
+            "oneOf": [
+              { "$ref": "#/components/schemas/OverrideRating" },
+              { "type": "null" }
+            ]
+          },
+          "outdated_benchmark": { "type": "boolean", "default": false },
+          "blind_mode_applied": { "type": "boolean" },
+          "rank_components_json": { "$ref": "#/components/schemas/RankComponents" },
+          "comparative_delta_attributes": {
+            "$ref": "#/components/schemas/ComparativeDeltaAttributes"
+          },
+          "locked_at": {
+            "oneOf": [
+              { "$ref": "#/components/schemas/IsoDateTime" },
+              { "type": "null" }
+            ]
+          },
+          "evaluated_at": { "$ref": "#/components/schemas/IsoDateTime" }
+        }
+      },
+      "LeaderboardPagination": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["page", "page_size", "total_items", "total_pages"],
+        "properties": {
+          "page": { "type": "integer", "minimum": 1 },
+          "page_size": { "type": "integer", "minimum": 1, "maximum": 100 },
+          "total_items": { "type": "integer", "minimum": 0 },
+          "total_pages": { "type": "integer", "minimum": 0 }
+        }
+      },
+      "LeaderboardAppliedFilters": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["sort", "order"],
+        "properties": {
+          "sort": { "$ref": "#/components/schemas/LeaderboardSortField" },
+          "order": { "$ref": "#/components/schemas/SortOrder" },
+          "tier": { "$ref": "#/components/schemas/MatchTier" },
+          "min_score": { "type": "number", "minimum": 0, "maximum": 100 },
+          "max_critical_gaps": { "type": "integer", "minimum": 0 },
+          "confidence": { "$ref": "#/components/schemas/ConfidenceBand" },
+          "stage": { "type": "string", "minLength": 1, "maxLength": 64 },
+          "low_confidence_only": { "type": "boolean" }
+        }
+      },
+      "RankedLeaderboard": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "job_id",
+          "tenant_id",
+          "requirement_version",
+          "scoring_policy_version",
+          "blind_mode_applied",
+          "unmask_stage",
+          "advisory_disclaimer",
+          "pagination",
+          "applied_filters",
+          "items",
+          "computed_at"
+        ],
+        "properties": {
+          "job_id": { "$ref": "#/components/schemas/EntityId" },
+          "tenant_id": { "$ref": "#/components/schemas/EntityId" },
+          "requirement_version": { "type": "integer", "minimum": 1 },
+          "scoring_policy_version": { "type": "string", "minLength": 1, "maxLength": 64 },
+          "reranker_version": { "type": "string", "minLength": 1, "maxLength": 128 },
+          "tiebreak_version": { "type": "string", "minLength": 1, "maxLength": 32 },
+          "blind_mode_applied": { "type": "boolean" },
+          "unmask_stage": { "type": ["string", "null"], "minLength": 1, "maxLength": 64 },
+          "advisory_disclaimer": { "type": "string", "minLength": 1, "maxLength": 300 },
+          "pagination": { "$ref": "#/components/schemas/LeaderboardPagination" },
+          "applied_filters": { "$ref": "#/components/schemas/LeaderboardAppliedFilters" },
+          "items": {
+            "type": "array",
+            "items": { "$ref": "#/components/schemas/RankedCandidate" }
+          },
+          "capabilities": { "$ref": "#/components/schemas/RoleCapabilities" },
+          "computed_at": { "$ref": "#/components/schemas/IsoDateTime" }
+        }
+      },
+      "EvaluationVersionSummary": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "evaluation_id",
+          "evaluation_version",
+          "trigger",
+          "status",
+          "cv_snapshot_id",
+          "requirement_version",
+          "scoring_policy_version",
+          "prompt_model_version",
+          "reranker_version",
+          "composite_compatibility_score",
+          "match_tier",
+          "evaluation_confidence",
+          "confidence_band",
+          "created_at"
+        ],
+        "properties": {
+          "evaluation_id": { "$ref": "#/components/schemas/EntityId" },
+          "evaluation_version": { "type": "integer", "minimum": 1 },
+          "trigger": { "$ref": "#/components/schemas/EvaluationTrigger" },
+          "status": { "$ref": "#/components/schemas/EvaluationStatus" },
+          "cv_snapshot_id": { "$ref": "#/components/schemas/EntityId" },
+          "requirement_version": { "type": "integer", "minimum": 1 },
+          "scoring_policy_version": { "type": "string", "minLength": 1, "maxLength": 64 },
+          "prompt_model_version": { "type": "string", "minLength": 1, "maxLength": 128 },
+          "reranker_version": { "type": "string", "minLength": 1, "maxLength": 128 },
+          "composite_compatibility_score": { "type": "number", "minimum": 0, "maximum": 100 },
+          "match_tier": { "$ref": "#/components/schemas/MatchTier" },
+          "evaluation_confidence": { "type": "number", "minimum": 0, "maximum": 1 },
+          "confidence_band": { "$ref": "#/components/schemas/ConfidenceBand" },
+          "created_at": { "$ref": "#/components/schemas/IsoDateTime" }
+        }
+      },
+      "EvaluationHistoryResponse": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "evaluation_id",
+          "application_id",
+          "tenant_id",
+          "candidate_label",
+          "is_locked",
+          "locked_at",
+          "versions",
+          "overrides"
+        ],
+        "properties": {
+          "evaluation_id": { "$ref": "#/components/schemas/EntityId" },
+          "application_id": { "$ref": "#/components/schemas/EntityId" },
+          "tenant_id": { "$ref": "#/components/schemas/EntityId" },
+          "candidate_label": { "type": "string", "minLength": 1, "maxLength": 128 },
+          "is_locked": { "type": "boolean" },
+          "locked_at": {
+            "oneOf": [
+              { "$ref": "#/components/schemas/IsoDateTime" },
+              { "type": "null" }
+            ]
+          },
+          "versions": {
+            "type": "array",
+            "items": { "$ref": "#/components/schemas/EvaluationVersionSummary" }
+          },
+          "overrides": {
+            "type": "array",
+            "items": { "$ref": "#/components/schemas/EvaluationOverride" }
+          }
+        }
+      },
+      "AssessmentSemanticMatchBlock": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "origin",
+          "source_module",
+          "match_id",
+          "composite_score",
+          "match_tier",
+          "score_skills",
+          "score_exp",
+          "score_domain",
+          "score_edu",
+          "mandatory_met_count",
+          "mandatory_total_count",
+          "confidence_score",
+          "engine_mode",
+          "match_status",
+          "computed_at"
+        ],
+        "properties": {
+          "origin": { "const": "AI_GENERATED" },
+          "source_module": { "const": "DEV-15" },
+          "match_id": { "$ref": "#/components/schemas/EntityId" },
+          "composite_score": { "type": "number", "minimum": 0, "maximum": 100 },
+          "match_tier": { "$ref": "#/components/schemas/MatchTier" },
+          "score_skills": { "type": "number", "minimum": 0, "maximum": 100 },
+          "score_exp": { "type": "number", "minimum": 0, "maximum": 100 },
+          "score_domain": { "type": "number", "minimum": 0, "maximum": 100 },
+          "score_edu": { "type": "number", "minimum": 0, "maximum": 100 },
+          "mandatory_met_count": { "type": "integer", "minimum": 0 },
+          "mandatory_total_count": { "type": "integer", "minimum": 0 },
+          "confidence_score": { "type": "number", "minimum": 0, "maximum": 1 },
+          "engine_mode": { "$ref": "#/components/schemas/EngineMode" },
+          "match_status": { "$ref": "#/components/schemas/MatchStatus" },
+          "computed_at": { "$ref": "#/components/schemas/IsoDateTime" }
+        }
+      },
+      "AssessmentEvaluationSummaryBlock": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "origin",
+          "source_module",
+          "evaluation_id",
+          "evaluation_version",
+          "status",
+          "rank_position",
+          "composite_compatibility_score",
+          "match_tier",
+          "executive_summary",
+          "evaluation_confidence",
+          "confidence_band",
+          "low_confidence_alert_flag",
+          "dimension_scores_json",
+          "human_override_flag",
+          "latest_override",
+          "locked_at",
+          "created_at"
+        ],
+        "properties": {
+          "origin": { "const": "AI_GENERATED" },
+          "source_module": { "const": "DEV-16" },
+          "evaluation_id": { "$ref": "#/components/schemas/EntityId" },
+          "evaluation_version": { "type": "integer", "minimum": 1 },
+          "status": { "$ref": "#/components/schemas/EvaluationStatus" },
+          "rank_position": { "type": ["integer", "null"], "minimum": 1 },
+          "composite_compatibility_score": { "type": "number", "minimum": 0, "maximum": 100 },
+          "match_tier": { "$ref": "#/components/schemas/MatchTier" },
+          "executive_summary": { "type": "string", "maxLength": 3000 },
+          "evaluation_confidence": { "type": "number", "minimum": 0, "maximum": 1 },
+          "confidence_band": { "$ref": "#/components/schemas/ConfidenceBand" },
+          "low_confidence_alert_flag": { "type": "boolean" },
+          "dimension_scores_json": {
+            "type": "array",
+            "items": { "$ref": "#/components/schemas/DimensionScore" }
+          },
+          "human_override_flag": { "type": "boolean" },
+          "latest_override": {
+            "oneOf": [
+              { "$ref": "#/components/schemas/EvaluationOverride" },
+              { "type": "null" }
+            ]
+          },
+          "override_count": { "type": "integer", "minimum": 0, "default": 0 },
+          "locked_at": {
+            "oneOf": [
+              { "$ref": "#/components/schemas/IsoDateTime" },
+              { "type": "null" }
+            ]
+          },
+          "created_at": { "$ref": "#/components/schemas/IsoDateTime" }
+        }
+      },
+      "AssessmentSkillGapReadinessBlock": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "origin",
+          "source_module",
+          "gap_report_id",
+          "readiness_index_score",
+          "readiness_tier",
+          "mandatory_coverage_pct",
+          "critical_cnt",
+          "moderate_cnt",
+          "minor_cnt",
+          "computed_at"
+        ],
+        "properties": {
+          "origin": { "const": "AI_GENERATED" },
+          "source_module": { "const": "DEV-17" },
+          "gap_report_id": { "$ref": "#/components/schemas/EntityId" },
+          "readiness_index_score": { "type": "number", "minimum": 0, "maximum": 100 },
+          "readiness_tier": { "$ref": "#/components/schemas/ReadinessTier" },
+          "mandatory_coverage_pct": { "type": "number", "minimum": 0, "maximum": 100 },
+          "critical_cnt": { "type": "integer", "minimum": 0 },
+          "moderate_cnt": { "type": "integer", "minimum": 0 },
+          "minor_cnt": { "type": "integer", "minimum": 0 },
+          "computed_at": { "$ref": "#/components/schemas/IsoDateTime" }
+        }
+      },
+      "AssessmentHumanPanelBlock": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "origin",
+          "source_module",
+          "completed_interviews_count",
+          "average_rating",
+          "score_scale_min",
+          "score_scale_max",
+          "last_submitted_at"
+        ],
+        "properties": {
+          "origin": { "const": "HUMAN_PANEL" },
+          "source_module": { "const": "DEV-21" },
+          "completed_interviews_count": { "type": "integer", "minimum": 0 },
+          "average_rating": { "type": ["number", "null"], "minimum": 1, "maximum": 5 },
+          "score_scale_min": { "const": 1 },
+          "score_scale_max": { "const": 5 },
+          "recommendation_summary": { "type": ["string", "null"], "maxLength": 500 },
+          "dimension_averages": {
+            "type": "object",
+            "additionalProperties": { "type": "number", "minimum": 1, "maximum": 5 }
+          },
+          "last_submitted_at": {
+            "oneOf": [
+              { "$ref": "#/components/schemas/IsoDateTime" },
+              { "type": "null" }
+            ]
+          }
+        }
+      },
+      "AssessmentSummaryResponse": {
+        "type": "object",
+        "additionalProperties": false,
+        "description": "Candidate Decision Profile (FR-EVL-008): four strictly separated blocks (AI semantic match, AI evaluation summary, AI skill gap readiness, Human panel score). Never blended into one score.",
+        "required": [
+          "application_id",
+          "tenant_id",
+          "job_id",
+          "candidate_label",
+          "current_stage",
+          "blind_mode_applied",
+          "unmask_stage",
+          "advisory_disclaimer",
+          "ai_semantic_match",
+          "ai_evaluation_summary",
+          "ai_skill_gap_readiness",
+          "human_panel_assessment"
+        ],
+        "properties": {
+          "application_id": { "$ref": "#/components/schemas/EntityId" },
+          "tenant_id": { "$ref": "#/components/schemas/EntityId" },
+          "job_id": { "$ref": "#/components/schemas/EntityId" },
+          "candidate_label": { "type": "string", "minLength": 1, "maxLength": 128 },
+          "candidate_display_name": { "type": "string", "minLength": 1, "maxLength": 200 },
+          "current_stage": { "type": "string", "minLength": 1, "maxLength": 64 },
+          "blind_mode_applied": { "type": "boolean" },
+          "unmask_stage": { "type": ["string", "null"], "minLength": 1, "maxLength": 64 },
+          "advisory_disclaimer": { "type": "string", "minLength": 1, "maxLength": 300 },
+          "ai_semantic_match": {
+            "oneOf": [
+              { "$ref": "#/components/schemas/AssessmentSemanticMatchBlock" },
+              { "type": "null" }
+            ]
+          },
+          "ai_evaluation_summary": {
+            "oneOf": [
+              { "$ref": "#/components/schemas/AssessmentEvaluationSummaryBlock" },
+              { "type": "null" }
+            ]
+          },
+          "ai_skill_gap_readiness": {
+            "oneOf": [
+              { "$ref": "#/components/schemas/AssessmentSkillGapReadinessBlock" },
+              { "type": "null" }
+            ]
+          },
+          "human_panel_assessment": {
+            "oneOf": [
+              { "$ref": "#/components/schemas/AssessmentHumanPanelBlock" },
+              { "type": "null" }
+            ]
+          }
+        }
+      },
+      "ReasonCodeItem": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["code", "label", "description", "requires_commentary", "active"],
+        "properties": {
+          "code": { "$ref": "#/components/schemas/ReasonCodeValue" },
+          "label": { "type": "string", "minLength": 1, "maxLength": 120 },
+          "description": { "type": "string", "minLength": 1, "maxLength": 500 },
+          "requires_commentary": { "type": "boolean", "default": false },
+          "active": { "type": "boolean" }
+        }
+      },
+      "ReasonCodesResponse": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["version", "items"],
+        "properties": {
+          "version": { "type": "string", "minLength": 1, "maxLength": 64 },
+          "items": {
+            "type": "array",
+            "items": { "$ref": "#/components/schemas/ReasonCodeItem" }
+          }
+        }
+      },
+      "ApiErrorBody": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["code", "message", "referenceId"],
+        "properties": {
+          "code": { "type": "string", "minLength": 1, "maxLength": 80 },
+          "message": { "type": "string", "minLength": 1, "maxLength": 500 },
+          "referenceId": { "type": "string", "minLength": 1, "maxLength": 128 }
+        }
+      },
+      "ApiErrorResponse": {
+        "type": "object",
+        "additionalProperties": false,
+        "description": "Standard error envelope per SRS §24.3.",
+        "required": ["error"],
+        "properties": {
+          "error": { "$ref": "#/components/schemas/ApiErrorBody" }
+        }
+      },
+      "OverrideEvaluationBody": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["override_rating", "reason_code"],
+        "properties": {
+          "override_rating": { "$ref": "#/components/schemas/OverrideRating" },
+          "reason_code": { "$ref": "#/components/schemas/ReasonCodeValue" },
+          "commentary": {
+            "type": ["string", "null"],
+            "maxLength": 2000,
+            "description": "Mandatory when reason_code is OTHER_DOCUMENTED_RATIONALE."
+          }
+        }
+      },
+      "PatchQuestionBody": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["status"],
+        "properties": {
+          "status": { "$ref": "#/components/schemas/QuestionPatchStatus" },
+          "question": {
+            "type": "string",
+            "minLength": 5,
+            "maxLength": 1000,
+            "description": "Required when status is EDITED."
+          }
+        }
+      },
+      "RescoreJobRankingsBody": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "reason": { "type": "string", "minLength": 1, "maxLength": 500 }
+        }
+      },
+      "RescoreJobRankingsResponse": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "job_id",
+          "tenant_id",
+          "requirement_version",
+          "marked_outdated_count",
+          "enqueued_count",
+          "reason",
+          "requested_by",
+          "requested_at"
+        ],
+        "properties": {
+          "job_id": { "$ref": "#/components/schemas/EntityId" },
+          "tenant_id": { "$ref": "#/components/schemas/EntityId" },
+          "requirement_version": { "type": "integer", "minimum": 1 },
+          "marked_outdated_count": { "type": "integer", "minimum": 0 },
+          "enqueued_count": { "type": "integer", "minimum": 0 },
+          "reason": { "type": ["string", "null"], "minLength": 1, "maxLength": 500 },
+          "requested_by": { "$ref": "#/components/schemas/EntityId" },
+          "requested_at": { "$ref": "#/components/schemas/IsoDateTime" }
+        }
+      },
+      "InternalEvaluationResultBody": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["correlation_id", "job_id", "evaluation", "produced_at"],
+        "properties": {
+          "correlation_id": { "type": "string", "minLength": 1, "maxLength": 128 },
+          "job_id": { "$ref": "#/components/schemas/EntityId" },
+          "trigger": {
+            "$ref": "#/components/schemas/EvaluationTrigger",
+            "default": "INITIAL_EVALUATION"
+          },
+          "evaluation": { "$ref": "#/components/schemas/CandidateEvaluation" },
+          "leaderboard_entry": { "$ref": "#/components/schemas/RankedCandidate" },
+          "processing_ms": { "type": "integer", "minimum": 0 },
+          "produced_at": { "$ref": "#/components/schemas/IsoDateTime" }
+        }
+      },
+      "InternalEvaluationResultAck": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "accepted",
+          "evaluation_id",
+          "evaluation_version",
+          "idempotency_key",
+          "deduplicated",
+          "persisted_at"
+        ],
+        "properties": {
+          "accepted": { "const": true },
+          "evaluation_id": { "$ref": "#/components/schemas/EntityId" },
+          "evaluation_version": { "type": "integer", "minimum": 1 },
+          "idempotency_key": { "type": "string", "minLength": 1, "maxLength": 256 },
+          "deduplicated": { "type": "boolean" },
+          "persisted_at": { "$ref": "#/components/schemas/IsoDateTime" }
+        }
+      },
+      "SkillGapCompletedEvent": {
+        "type": "object",
+        "additionalProperties": false,
+        "description": "Consumed async trigger event (IDs and versions only — zero PII).",
+        "required": [
+          "event_type",
+          "event_id",
+          "tenant_id",
+          "application_id",
+          "job_id",
+          "match_id",
+          "gap_report_id",
+          "cv_snapshot_id",
+          "requirement_version",
+          "occurred_at"
+        ],
+        "properties": {
+          "event_type": { "const": "skill_gap.completed" },
+          "event_id": { "$ref": "#/components/schemas/EntityId" },
+          "tenant_id": { "$ref": "#/components/schemas/EntityId" },
+          "application_id": { "$ref": "#/components/schemas/EntityId" },
+          "job_id": { "$ref": "#/components/schemas/EntityId" },
+          "match_id": { "$ref": "#/components/schemas/EntityId" },
+          "gap_report_id": { "$ref": "#/components/schemas/EntityId" },
+          "cv_snapshot_id": { "$ref": "#/components/schemas/EntityId" },
+          "requirement_version": { "type": "integer", "minimum": 1 },
+          "correlation_id": { "type": ["string", "null"], "maxLength": 128 },
+          "occurred_at": { "$ref": "#/components/schemas/IsoDateTime" }
+        }
+      },
+      "EvaluationCompletedEvent": {
+        "type": "object",
+        "additionalProperties": false,
+        "description": "Emitted when a CandidateEvaluation finishes (IDs and versions only — zero PII).",
+        "required": [
+          "event_type",
+          "event_id",
+          "tenant_id",
+          "evaluation_id",
+          "application_id",
+          "job_id",
+          "match_id",
+          "gap_report_id",
+          "cv_snapshot_id",
+          "requirement_version",
+          "scoring_policy_version",
+          "evaluation_version",
+          "status",
+          "match_tier",
+          "confidence_band",
+          "low_confidence_alert_flag",
+          "occurred_at"
+        ],
+        "properties": {
+          "event_type": { "const": "evaluation.completed" },
+          "event_id": { "$ref": "#/components/schemas/EntityId" },
+          "tenant_id": { "$ref": "#/components/schemas/EntityId" },
+          "evaluation_id": { "$ref": "#/components/schemas/EntityId" },
+          "application_id": { "$ref": "#/components/schemas/EntityId" },
+          "job_id": { "$ref": "#/components/schemas/EntityId" },
+          "match_id": { "$ref": "#/components/schemas/EntityId" },
+          "gap_report_id": { "$ref": "#/components/schemas/EntityId" },
+          "cv_snapshot_id": { "$ref": "#/components/schemas/EntityId" },
+          "requirement_version": { "type": "integer", "minimum": 1 },
+          "scoring_policy_version": { "type": "string", "minLength": 1, "maxLength": 64 },
+          "evaluation_version": { "type": "integer", "minimum": 1 },
+          "status": { "$ref": "#/components/schemas/EvaluationStatus" },
+          "match_tier": { "$ref": "#/components/schemas/MatchTier" },
+          "confidence_band": { "$ref": "#/components/schemas/ConfidenceBand" },
+          "low_confidence_alert_flag": { "type": "boolean" },
+          "schema_version": { "type": "string", "minLength": 1, "maxLength": 32, "default": "1.0.0" },
+          "correlation_id": { "type": ["string", "null"], "maxLength": 128 },
+          "occurred_at": { "$ref": "#/components/schemas/IsoDateTime" }
+        }
+      },
+      "EvaluationLowConfidenceEvent": {
+        "type": "object",
+        "additionalProperties": false,
+        "description": "Emitted when evaluation confidence falls below tenant alert_threshold (IDs and versions only — zero PII).",
+        "required": [
+          "event_type",
+          "event_id",
+          "tenant_id",
+          "evaluation_id",
+          "application_id",
+          "job_id",
+          "cv_snapshot_id",
+          "requirement_version",
+          "evaluation_version",
+          "evaluation_confidence",
+          "confidence_band",
+          "alert_threshold",
+          "prompt_model_version",
+          "occurred_at"
+        ],
+        "properties": {
+          "event_type": { "const": "evaluation.low_confidence" },
+          "event_id": { "$ref": "#/components/schemas/EntityId" },
+          "tenant_id": { "$ref": "#/components/schemas/EntityId" },
+          "evaluation_id": { "$ref": "#/components/schemas/EntityId" },
+          "application_id": { "$ref": "#/components/schemas/EntityId" },
+          "job_id": { "$ref": "#/components/schemas/EntityId" },
+          "cv_snapshot_id": { "$ref": "#/components/schemas/EntityId" },
+          "requirement_version": { "type": "integer", "minimum": 1 },
+          "evaluation_version": { "type": "integer", "minimum": 1 },
+          "evaluation_confidence": { "type": "number", "minimum": 0, "maximum": 1 },
+          "confidence_band": { "$ref": "#/components/schemas/ConfidenceBand" },
+          "alert_threshold": { "type": "number", "minimum": 0, "maximum": 1 },
+          "prompt_model_version": { "type": "string", "minLength": 1, "maxLength": 128 },
+          "correlation_id": { "type": ["string", "null"], "maxLength": 128 },
+          "occurred_at": { "$ref": "#/components/schemas/IsoDateTime" }
+        }
+      },
+      "EvaluationOverriddenEvent": {
+        "type": "object",
+        "additionalProperties": false,
+        "description": "Emitted when a human reviewer logs an add-only override (IDs and versions only — zero PII).",
+        "required": [
+          "event_type",
+          "event_id",
+          "tenant_id",
+          "override_id",
+          "evaluation_id",
+          "application_id",
+          "job_id",
+          "evaluation_version",
+          "override_rating",
+          "reason_code",
+          "overridden_by",
+          "actor_role",
+          "audit_log_id",
+          "occurred_at"
+        ],
+        "properties": {
+          "event_type": { "const": "evaluation.overridden" },
+          "event_id": { "$ref": "#/components/schemas/EntityId" },
+          "tenant_id": { "$ref": "#/components/schemas/EntityId" },
+          "override_id": { "$ref": "#/components/schemas/EntityId" },
+          "evaluation_id": { "$ref": "#/components/schemas/EntityId" },
+          "application_id": { "$ref": "#/components/schemas/EntityId" },
+          "job_id": { "$ref": "#/components/schemas/EntityId" },
+          "evaluation_version": { "type": "integer", "minimum": 1 },
+          "override_rating": { "$ref": "#/components/schemas/OverrideRating" },
+          "reason_code": { "$ref": "#/components/schemas/ReasonCodeValue" },
+          "overridden_by": { "$ref": "#/components/schemas/EntityId" },
+          "actor_role": { "$ref": "#/components/schemas/ActorRole" },
+          "audit_log_id": { "$ref": "#/components/schemas/EntityId" },
+          "correlation_id": { "type": ["string", "null"], "maxLength": 128 },
+          "occurred_at": { "$ref": "#/components/schemas/IsoDateTime" }
+        }
+      }
+    }
+  },
+  "paths": {
+    "/api/jobs/{id}/rankings": {
+      "get": {
+        "operationId": "getJobRankings",
+        "summary": "Get paginated, server-filtered AI candidate leaderboard for a job requisition",
+        "description": "Returns a deterministic, tenant-scoped, blind-filtered leaderboard sorted and paginated server-side (NFR-PERF-003). Allowed roles: RECRUITER, assigned HIRING_MANAGER, COMPANY_ADMIN.",
+        "tags": ["Rankings"],
+        "security": [{ "BearerAuth": [] }],
+        "parameters": [
+          { "$ref": "#/components/parameters/JobIdParam" },
+          {
+            "name": "page",
+            "in": "query",
+            "schema": { "type": "integer", "minimum": 1, "default": 1 }
+          },
+          {
+            "name": "pageSize",
+            "in": "query",
+            "schema": { "type": "integer", "minimum": 1, "maximum": 100, "default": 25 }
+          },
+          {
+            "name": "sort",
+            "in": "query",
+            "schema": { "$ref": "#/components/schemas/LeaderboardSortField", "default": "rank" }
+          },
+          {
+            "name": "order",
+            "in": "query",
+            "schema": { "$ref": "#/components/schemas/SortOrder" }
+          },
+          {
+            "name": "tier",
+            "in": "query",
+            "schema": { "$ref": "#/components/schemas/MatchTier" }
+          },
+          {
+            "name": "minScore",
+            "in": "query",
+            "schema": { "type": "number", "minimum": 0, "maximum": 100 }
+          },
+          {
+            "name": "maxCriticalGaps",
+            "in": "query",
+            "schema": { "type": "integer", "minimum": 0, "maximum": 100 }
+          },
+          {
+            "name": "confidence",
+            "in": "query",
+            "schema": { "$ref": "#/components/schemas/ConfidenceBand" }
+          },
+          {
+            "name": "stage",
+            "in": "query",
+            "schema": { "type": "string", "minLength": 1, "maxLength": 64 }
+          },
+          {
+            "name": "lowConfidenceOnly",
+            "in": "query",
+            "schema": { "type": "boolean" }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Ranked leaderboard retrieved successfully.",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/RankedLeaderboard" },
+                "example": {
+                  "job_id": "job-bi-001",
+                  "tenant_id": "tenant-acme-001",
+                  "requirement_version": 2,
+                  "scoring_policy_version": "policy-v1.0.0",
+                  "reranker_version": "BAAI/bge-reranker-v2-m3",
+                  "tiebreak_version": "1.0.0",
+                  "blind_mode_applied": true,
+                  "unmask_stage": "SHORTLISTED",
+                  "advisory_disclaimer": "AI ranking supports, never replaces, human decisions.",
+                  "pagination": {
+                    "page": 1,
+                    "page_size": 25,
+                    "total_items": 30,
+                    "total_pages": 2
+                  },
+                  "applied_filters": {
+                    "sort": "rank",
+                    "order": "asc"
+                  },
+                  "items": [
+                    {
+                      "rank_position": 1,
+                      "evaluation_id": "eval-c-1042-v1",
+                      "application_id": "app-c-1042",
+                      "candidate_label": "Candidate #C-1042",
+                      "status": "COMPLETED",
+                      "composite_compatibility_score": 84.6,
+                      "match_tier": "STRONG_FIT",
+                      "mandatory_met_count": 3,
+                      "mandatory_total_count": 4,
+                      "critical_cnt": 0,
+                      "moderate_cnt": 1,
+                      "minor_cnt": 2,
+                      "readiness_index_score": 78.0,
+                      "readiness_tier": "NEAR_READY_TRAINABLE",
+                      "years_relevant_experience": 3.5,
+                      "current_stage": "AI_SCREENING",
+                      "evaluation_confidence": 0.92,
+                      "confidence_band": "HIGH",
+                      "low_confidence_alert_flag": false,
+                      "human_override_flag": false,
+                      "latest_override_rating": null,
+                      "outdated_benchmark": false,
+                      "blind_mode_applied": true,
+                      "locked_at": null,
+                      "evaluated_at": "2026-12-29T09:00:00Z"
+                    }
+                  ],
+                  "capabilities": {
+                    "can_view_scorecard": true,
+                    "can_view_questions": true,
+                    "can_edit_questions": true,
+                    "can_override": true,
+                    "can_view_history": true,
+                    "can_rescore": true,
+                    "can_view_unmasked_pii": false,
+                    "is_audit_only": false
+                  },
+                  "computed_at": "2026-12-29T09:05:00Z"
+                }
+              }
+            }
+          },
+          "400": { "$ref": "#/components/responses/BadRequest400" },
+          "401": { "$ref": "#/components/responses/Unauthorized401" },
+          "403": { "$ref": "#/components/responses/Forbidden403" },
+          "404": { "$ref": "#/components/responses/NotFound404" },
+          "429": { "$ref": "#/components/responses/TooManyRequests429" },
+          "500": { "$ref": "#/components/responses/InternalServerError500" }
+        }
+      }
+    },
+    "/api/evaluations/{id}": {
+      "get": {
+        "operationId": "getEvaluationById",
+        "summary": "Get a blind-filtered AI Candidate Evaluation Scorecard",
+        "description": "Returns the immutable multi-criteria evaluation scorecard per SRS §12.5 and §12.6 RBAC. Masked identity fields are omitted from JSON when blind screening is active.",
+        "tags": ["Evaluations"],
+        "security": [{ "BearerAuth": [] }],
+        "parameters": [{ "$ref": "#/components/parameters/EvaluationIdParam" }],
+        "responses": {
+          "200": {
+            "description": "Candidate evaluation retrieved successfully.",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/CandidateEvaluation" },
+                "example": {
+                  "evaluation_id": "eval-c-1042-v1",
+                  "tenant_id": "tenant-acme-001",
+                  "application_id": "app-c-1042",
+                  "job_id": "job-bi-001",
+                  "match_id": "match-c-1042-v1",
+                  "gap_report_id": "gap-c-1042-v1",
+                  "cv_snapshot_id": "cv-snap-c-1042-v1",
+                  "requirement_version": 2,
+                  "scoring_policy_version": "policy-v1.0.0",
+                  "evaluation_version": 1,
+                  "status": "COMPLETED",
+                  "rank_position": 1,
+                  "composite_compatibility_score": 84.6,
+                  "match_tier": "STRONG_FIT",
+                  "rank_components_json": {
+                    "semantic_composite_score": 84.6,
+                    "mandatory_coverage_ratio": 0.75,
+                    "readiness_index_score": 78.0,
+                    "proficiency_depth_score": 90.0,
+                    "rerank_score": 0.91,
+                    "rerank_alpha": 0.15,
+                    "penalty_cap_applied": false,
+                    "penalty_cap_value": null,
+                    "tiebreak_version": "1.0.0",
+                    "tiebreak_keys": [84.6, 3, 78.0, 0.91, "app-c-1042"]
+                  },
+                  "candidate_label": "Candidate #C-1042",
+                  "executive_summary": "The candidate demonstrates strong alignment with the Senior BI & Data Analyst role, supported by 4.5 years of verified SQL work, enterprise Power BI dashboard deployments, and Python pandas ETL pipelines. Experience in retail analytics closely reflects the target domain, with transferable Snowflake cloud warehouse exposure. Primary development area is advanced DAX modeling including row-level security, which carries a short ramp-up estimate given strong SQL and Power BI fundamentals.",
+                  "dimension_scores_json": [
+                    {
+                      "dimension": "CORE_TECHNICAL_COMPETENCE",
+                      "label": "Core Technical Competence",
+                      "score": 90.0,
+                      "scale": "ZERO_TO_100",
+                      "explanation": "Strong verified SQL, Power BI, and Python skills with basic DAX measures evidenced.",
+                      "evidence_refs": [
+                        {
+                          "evidence_id": "ev-c1042-sql",
+                          "cv_section": "Work Experience",
+                          "verbatim_snippet": "4.5 years authoring complex SQL window functions, CTEs, and enterprise Power BI dashboards",
+                          "source_label": "Parsed CV Snapshot"
+                        }
+                      ]
+                    },
+                    {
+                      "dimension": "PRACTICAL_EXPERIENCE_DEPTH",
+                      "label": "Practical Experience Depth",
+                      "score": 86.0,
+                      "scale": "ZERO_TO_100",
+                      "explanation": "3.5 years of direct BI and analytics delivery against the 4.0-year target.",
+                      "evidence_refs": [
+                        {
+                          "evidence_id": "ev-c1042-exp",
+                          "cv_section": "Work Experience",
+                          "verbatim_snippet": "BI Analyst across retail sales reporting and automated pandas ETL pipelines (3.5 years)",
+                          "source_label": "Parsed CV Snapshot"
+                        }
+                      ]
+                    },
+                    {
+                      "dimension": "SENIORITY_LEADERSHIP_FIT",
+                      "label": "Seniority & Leadership Fit",
+                      "score": 80.0,
+                      "scale": "ZERO_TO_100",
+                      "explanation": "Independent dashboard ownership and stakeholder reporting across multiple retail teams.",
+                      "evidence_refs": [
+                        {
+                          "evidence_id": "ev-c1042-lead",
+                          "cv_section": "Work Experience",
+                          "verbatim_snippet": "Owned end-to-end KPI reporting suites for regional retail leadership",
+                          "source_label": "Parsed CV Snapshot"
+                        }
+                      ]
+                    },
+                    {
+                      "dimension": "DOMAIN_INDUSTRY_ALIGNMENT",
+                      "label": "Domain & Industry Alignment",
+                      "score": 64.0,
+                      "scale": "ZERO_TO_100",
+                      "explanation": "Direct retail analytics exposure and Snowflake experience; Azure Synapse and dbt not evidenced in CV.",
+                      "evidence_refs": [
+                        {
+                          "evidence_id": "ev-c1042-domain",
+                          "cv_section": "Projects",
+                          "verbatim_snippet": "Built retail inventory and basket analytics warehouse models in Snowflake",
+                          "source_label": "Parsed CV Snapshot"
+                        }
+                      ]
+                    },
+                    {
+                      "dimension": "ACADEMIC_CERTIFICATION_READINESS",
+                      "label": "Academic & Certification Readiness",
+                      "score": 85.0,
+                      "scale": "ZERO_TO_100",
+                      "explanation": "BSc in Computing satisfies degree criteria; preferred Microsoft PL-300 certification is not evidenced.",
+                      "evidence_refs": [
+                        {
+                          "evidence_id": "ev-c1042-edu",
+                          "cv_section": "Education",
+                          "verbatim_snippet": "BSc in Computing (First Class Honours)",
+                          "source_label": "Parsed CV Snapshot"
+                        }
+                      ]
+                    },
+                    {
+                      "dimension": "CAREER_PROGRESSION_CONSISTENCY",
+                      "label": "Career Progression Consistency",
+                      "score": 88.0,
+                      "scale": "ZERO_TO_100",
+                      "explanation": "Consistent progression from Junior Data Analyst to BI Analyst with expanding scope.",
+                      "evidence_refs": [
+                        {
+                          "evidence_id": "ev-c1042-prog",
+                          "cv_section": "Work Experience",
+                          "verbatim_snippet": "Promoted from Junior Data Analyst to BI Analyst within 18 months",
+                          "source_label": "Parsed CV Snapshot"
+                        }
+                      ]
+                    }
+                  ],
+                  "strengths_json": [
+                    {
+                      "text": "4.5 years of verified SQL proficiency including complex window functions and CTEs.",
+                      "evidence_refs": ["ev-c1042-sql"]
+                    },
+                    {
+                      "text": "Proven enterprise Power BI deployment and Python pandas ETL automation in retail analytics.",
+                      "evidence_refs": ["ev-c1042-exp"]
+                    }
+                  ],
+                  "risks_and_flags_json": {
+                    "risks": [
+                      {
+                        "text": "Advanced DAX modeling and Row-Level Security (RLS) are not evidenced in CV; only basic measures are cited.",
+                        "severity": "MODERATE",
+                        "evidence_refs": ["ev-c1042-dax"]
+                      }
+                    ],
+                    "verification_flags": [
+                      {
+                        "flag_type": "PROFICIENCY_PROBE",
+                        "text": "Clarify depth of dynamic Row-Level Security and star-schema optimization in Power BI.",
+                        "evidence_refs": []
+                      }
+                    ]
+                  },
+                  "proficiency_inferences_json": [
+                    {
+                      "skill_id": "skill-sql",
+                      "skill_name": "SQL",
+                      "target_level": "EXPERT_LEAD",
+                      "inferred_level": "EXPERT_LEAD",
+                      "recency_tag": "RECENT_<=2Y",
+                      "evidence_status": "VERIFIED_IN_CV",
+                      "justification": "4.5 years of recent production SQL window functions and CTE optimization.",
+                      "confidence": "HIGH"
+                    },
+                    {
+                      "skill_id": "skill-dax",
+                      "skill_name": "DAX Advanced Modeling",
+                      "target_level": "ADVANCED_PROFICIENT",
+                      "inferred_level": "INTERMEDIATE_WORKING",
+                      "recency_tag": "RECENT_<=2Y",
+                      "evidence_status": "VERIFIED_IN_CV",
+                      "justification": "Basic DAX measures evidenced, but advanced CALCULATE context and RLS are not documented.",
+                      "confidence": "MEDIUM"
+                    },
+                    {
+                      "skill_id": "skill-azure-synapse",
+                      "skill_name": "Azure Synapse Analytics",
+                      "target_level": "INTERMEDIATE_WORKING",
+                      "inferred_level": null,
+                      "recency_tag": "UNKNOWN",
+                      "evidence_status": "NOT_EVIDENCED_IN_CV",
+                      "justification": "Not evidenced in CV; transferable Snowflake cloud data warehouse experience is present.",
+                      "confidence": "HIGH"
+                    }
+                  ],
+                  "suggested_questions_json": [
+                    {
+                      "id": "q-c-1042-1",
+                      "question": "Walk us through a Power BI semantic model where you had to manage row context versus filter context or implement dynamic Row-Level Security.",
+                      "target_skill": "DAX Advanced Modeling",
+                      "rationale": "Validate depth of DAX modeling flagged as a Moderate proficiency deficit.",
+                      "strong_answer_indicators": [
+                        "Clearly explains CALCULATE context transition and star-schema filtering",
+                        "Describes dynamic RLS patterns and performance testing with DAX Studio"
+                      ],
+                      "status": "SUGGESTED"
+                    },
+                    {
+                      "id": "q-c-1042-2",
+                      "question": "How would you translate your Snowflake data modeling and partitioning practices to Azure Synapse Analytics?",
+                      "target_skill": "Azure Synapse Analytics",
+                      "rationale": "Assess transferability from evidenced Snowflake warehouse skills.",
+                      "strong_answer_indicators": [
+                        "Compares distribution strategies, clustering, and workload management accurately"
+                      ],
+                      "status": "SUGGESTED"
+                    },
+                    {
+                      "id": "q-c-1042-3",
+                      "question": "Describe a production pandas ETL pipeline you built and how you ensured data quality and schema resilience.",
+                      "target_skill": "Python",
+                      "rationale": "Verify engineering rigor behind evidenced Python data cleaning experience.",
+                      "strong_answer_indicators": [
+                        "Mentions automated validation checks, idempotent loads, and failure alerting"
+                      ],
+                      "status": "SUGGESTED"
+                    },
+                    {
+                      "id": "q-c-1042-4",
+                      "question": "Tell us about a time you optimized a slow-running analytical SQL query powering executive dashboards.",
+                      "target_skill": "SQL",
+                      "rationale": "Confirm expert-level SQL performance tuning depth.",
+                      "strong_answer_indicators": [
+                        "Discusses execution plans, indexing/partition pruning, and quantifiable latency gains"
+                      ],
+                      "status": "SUGGESTED"
+                    }
+                  ],
+                  "evaluation_confidence": 0.92,
+                  "confidence_band": "HIGH",
+                  "low_confidence_alert_flag": false,
+                  "confidence_reasons": [
+                    "High CV parse completeness and rich project context",
+                    "Strong canonical skill taxonomy coverage"
+                  ],
+                  "comparative_delta_attributes": {
+                    "rank_percentile": 97.0,
+                    "score_vs_job_median": 18.4,
+                    "score_vs_top_candidate": 0.0,
+                    "mandatory_coverage_pct": 75.0,
+                    "critical_gap_count": 0,
+                    "moderate_gap_count": 1,
+                    "minor_gap_count": 2,
+                    "top_differentiators": ["4.5 yrs verified SQL", "Retail BI domain match"],
+                    "key_tradeoffs": ["Advanced DAX RLS short ramp-up needed"]
+                  },
+                  "blind_mode_applied": true,
+                  "blind_policy_version": "blind-v1.0",
+                  "unmask_stage": "SHORTLISTED",
+                  "academic_masked": false,
+                  "prompt_model_version": "gemini-2.5-pro-eval-v1",
+                  "prompt_hash": "sha256:9f86d081884c7d659a2feaa0c55ad015",
+                  "reranker_version": "BAAI/bge-reranker-v2-m3",
+                  "schema_version": "1.0.0",
+                  "human_override_flag": false,
+                  "latest_override": null,
+                  "capabilities": {
+                    "can_view_scorecard": true,
+                    "can_view_questions": true,
+                    "can_edit_questions": true,
+                    "can_override": true,
+                    "can_view_history": true,
+                    "can_rescore": true,
+                    "can_view_unmasked_pii": false,
+                    "is_audit_only": false
+                  },
+                  "idempotency_key": "app-c-1042:cv-snap-c-1042-v1:2:policy-v1.0.0",
+                  "locked_at": null,
+                  "created_at": "2026-12-29T09:00:00Z"
+                }
+              }
+            }
+          },
+          "400": { "$ref": "#/components/responses/BadRequest400" },
+          "401": { "$ref": "#/components/responses/Unauthorized401" },
+          "403": { "$ref": "#/components/responses/Forbidden403" },
+          "404": { "$ref": "#/components/responses/NotFound404" },
+          "429": { "$ref": "#/components/responses/TooManyRequests429" },
+          "500": { "$ref": "#/components/responses/InternalServerError500" }
+        }
+      }
+    },
+    "/api/evaluations/{id}/history": {
+      "get": {
+        "operationId": "getEvaluationHistory",
+        "summary": "Get immutable evaluation version timeline and add-only human override audit log",
+        "description": "Returns all AI evaluation versions and human overrides newest-first. Allowed roles: RECRUITER, assigned HIRING_MANAGER, COMPANY_ADMIN, SUPER_ADMIN (audit view).",
+        "tags": ["Evaluations", "Overrides"],
+        "security": [{ "BearerAuth": [] }],
+        "parameters": [{ "$ref": "#/components/parameters/EvaluationIdParam" }],
+        "responses": {
+          "200": {
+            "description": "Evaluation version and override history retrieved successfully.",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/EvaluationHistoryResponse" },
+                "example": {
+                  "evaluation_id": "eval-c-1042-v1",
+                  "application_id": "app-c-1042",
+                  "tenant_id": "tenant-acme-001",
+                  "candidate_label": "Candidate #C-1042",
+                  "is_locked": false,
+                  "locked_at": null,
+                  "versions": [
+                    {
+                      "evaluation_id": "eval-c-1042-v1",
+                      "evaluation_version": 1,
+                      "trigger": "INITIAL_EVALUATION",
+                      "status": "COMPLETED",
+                      "cv_snapshot_id": "cv-snap-c-1042-v1",
+                      "requirement_version": 2,
+                      "scoring_policy_version": "policy-v1.0.0",
+                      "prompt_model_version": "gemini-2.5-pro-eval-v1",
+                      "reranker_version": "BAAI/bge-reranker-v2-m3",
+                      "composite_compatibility_score": 84.6,
+                      "match_tier": "STRONG_FIT",
+                      "evaluation_confidence": 0.92,
+                      "confidence_band": "HIGH",
+                      "created_at": "2026-12-29T09:00:00Z"
+                    }
+                  ],
+                  "overrides": [
+                    {
+                      "override_id": "ovr-c-1042-1",
+                      "evaluation_id": "eval-c-1042-v1",
+                      "tenant_id": "tenant-acme-001",
+                      "override_rating": "STRONG_FIT",
+                      "reason_code": "PORTFOLIO_STRONGER_THAN_CV",
+                      "commentary": "Public Power BI & DAX portfolio demonstrates advanced RLS patterns beyond CV summary.",
+                      "overridden_by": "user-rec-001",
+                      "actor_role": "RECRUITER",
+                      "overridden_at": "2026-12-29T09:30:00Z",
+                      "audit_log_id": "audit-9001"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "400": { "$ref": "#/components/responses/BadRequest400" },
+          "401": { "$ref": "#/components/responses/Unauthorized401" },
+          "403": { "$ref": "#/components/responses/Forbidden403" },
+          "404": { "$ref": "#/components/responses/NotFound404" },
+          "429": { "$ref": "#/components/responses/TooManyRequests429" },
+          "500": { "$ref": "#/components/responses/InternalServerError500" }
+        }
+      }
+    },
+    "/api/evaluations/{id}/override": {
+      "post": {
+        "operationId": "createEvaluationOverride",
+        "summary": "Submit an add-only Human Evaluation Override",
+        "description": "Appends a new audited EvaluationOverride record without mutating the baseline AI evaluation (FR-EVL-007, BR-016). Returns 409 Conflict if `locked_at` is set. Allowed roles: RECRUITER, assigned HIRING_MANAGER, COMPANY_ADMIN.",
+        "tags": ["Overrides"],
+        "security": [{ "BearerAuth": [] }],
+        "parameters": [{ "$ref": "#/components/parameters/EvaluationIdParam" }],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/OverrideEvaluationBody" },
+              "example": {
+                "override_rating": "STRONG_FIT",
+                "reason_code": "PORTFOLIO_STRONGER_THAN_CV",
+                "commentary": "Public Power BI & DAX portfolio demonstrates advanced RLS patterns beyond CV summary."
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Human override recorded and audited successfully.",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/EvaluationOverride" },
+                "example": {
+                  "override_id": "ovr-c-1042-1",
+                  "evaluation_id": "eval-c-1042-v1",
+                  "tenant_id": "tenant-acme-001",
+                  "override_rating": "STRONG_FIT",
+                  "reason_code": "PORTFOLIO_STRONGER_THAN_CV",
+                  "commentary": "Public Power BI & DAX portfolio demonstrates advanced RLS patterns beyond CV summary.",
+                  "overridden_by": "user-rec-001",
+                  "actor_role": "RECRUITER",
+                  "overridden_at": "2026-12-29T09:30:00Z",
+                  "audit_log_id": "audit-9001"
+                }
+              }
+            }
+          },
+          "400": { "$ref": "#/components/responses/BadRequest400" },
+          "401": { "$ref": "#/components/responses/Unauthorized401" },
+          "403": { "$ref": "#/components/responses/Forbidden403" },
+          "404": { "$ref": "#/components/responses/NotFound404" },
+          "409": { "$ref": "#/components/responses/Conflict409" },
+          "429": { "$ref": "#/components/responses/TooManyRequests429" },
+          "500": { "$ref": "#/components/responses/InternalServerError500" }
+        }
+      }
+    },
+    "/api/evaluations/{id}/questions/{qid}": {
+      "patch": {
+        "operationId": "patchSuggestedQuestion",
+        "summary": "Adopt, edit, or dismiss an AI-suggested interview focus question",
+        "description": "Updates the review status (and optionally edited text) of a suggested question (FR-EVL-004). Allowed roles: RECRUITER, assigned HIRING_MANAGER.",
+        "tags": ["Questions"],
+        "security": [{ "BearerAuth": [] }],
+        "parameters": [
+          { "$ref": "#/components/parameters/EvaluationIdParam" },
+          { "$ref": "#/components/parameters/QuestionIdParam" }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/PatchQuestionBody" },
+              "example": {
+                "status": "EDITED",
+                "question": "Walk us through a production Power BI model where you debugged DAX filter context and implemented dynamic Row-Level Security."
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Suggested question updated successfully.",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/SuggestedQuestion" },
+                "example": {
+                  "id": "q-c-1042-1",
+                  "question": "Walk us through a production Power BI model where you debugged DAX filter context and implemented dynamic Row-Level Security.",
+                  "target_skill": "DAX Advanced Modeling",
+                  "rationale": "Validate depth of DAX modeling flagged as a Moderate proficiency deficit.",
+                  "strong_answer_indicators": [
+                    "Clearly explains CALCULATE context transition and star-schema filtering",
+                    "Describes dynamic RLS patterns and performance testing with DAX Studio"
+                  ],
+                  "status": "EDITED"
+                }
+              }
+            }
+          },
+          "400": { "$ref": "#/components/responses/BadRequest400" },
+          "401": { "$ref": "#/components/responses/Unauthorized401" },
+          "403": { "$ref": "#/components/responses/Forbidden403" },
+          "404": { "$ref": "#/components/responses/NotFound404" },
+          "409": { "$ref": "#/components/responses/Conflict409" },
+          "429": { "$ref": "#/components/responses/TooManyRequests429" },
+          "500": { "$ref": "#/components/responses/InternalServerError500" }
+        }
+      }
+    },
+    "/api/applications/{id}/assessment-summary": {
+      "get": {
+        "operationId": "getApplicationAssessmentSummary",
+        "summary": "Get the four-block Candidate Decision Profile (FR-EVL-008)",
+        "description": "Returns four strictly separated blocks: (1) AI Semantic Match (DEV-15), (2) AI Evaluation Summary (DEV-16), (3) AI Skill Gap Readiness (DEV-17), and (4) Human Interview Panel Scorecard (DEV-21). Never blends AI and human scores. Allowed roles: RECRUITER, assigned HIRING_MANAGER.",
+        "tags": ["Decision Profile"],
+        "security": [{ "BearerAuth": [] }],
+        "parameters": [{ "$ref": "#/components/parameters/ApplicationIdParam" }],
+        "responses": {
+          "200": {
+            "description": "Candidate Decision Profile retrieved successfully.",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/AssessmentSummaryResponse" },
+                "example": {
+                  "application_id": "app-c-1042",
+                  "tenant_id": "tenant-acme-001",
+                  "job_id": "job-bi-001",
+                  "candidate_label": "Candidate #C-1042",
+                  "current_stage": "INTERVIEW_PANEL",
+                  "blind_mode_applied": false,
+                  "unmask_stage": "SHORTLISTED",
+                  "advisory_disclaimer": "AI screening metrics and human interview panel ratings are intentionally kept separate and never blended.",
+                  "ai_semantic_match": {
+                    "origin": "AI_GENERATED",
+                    "source_module": "DEV-15",
+                    "match_id": "match-c-1042-v1",
+                    "composite_score": 84.6,
+                    "match_tier": "STRONG_FIT",
+                    "score_skills": 90.0,
+                    "score_exp": 86.0,
+                    "score_domain": 64.0,
+                    "score_edu": 85.0,
+                    "mandatory_met_count": 3,
+                    "mandatory_total_count": 4,
+                    "confidence_score": 0.92,
+                    "engine_mode": "SEMANTIC_AI",
+                    "match_status": "COMPLETED",
+                    "computed_at": "2026-12-29T08:55:00Z"
+                  },
+                  "ai_evaluation_summary": {
+                    "origin": "AI_GENERATED",
+                    "source_module": "DEV-16",
+                    "evaluation_id": "eval-c-1042-v1",
+                    "evaluation_version": 1,
+                    "status": "COMPLETED",
+                    "rank_position": 1,
+                    "composite_compatibility_score": 84.6,
+                    "match_tier": "STRONG_FIT",
+                    "executive_summary": "The candidate demonstrates strong alignment with the Senior BI & Data Analyst role with verified SQL, Power BI, and Python strengths and a short ramp-up path for advanced DAX.",
+                    "evaluation_confidence": 0.92,
+                    "confidence_band": "HIGH",
+                    "low_confidence_alert_flag": false,
+                    "dimension_scores_json": [],
+                    "human_override_flag": false,
+                    "latest_override": null,
+                    "override_count": 0,
+                    "locked_at": null,
+                    "created_at": "2026-12-29T09:00:00Z"
+                  },
+                  "ai_skill_gap_readiness": {
+                    "origin": "AI_GENERATED",
+                    "source_module": "DEV-17",
+                    "gap_report_id": "gap-c-1042-v1",
+                    "readiness_index_score": 78.0,
+                    "readiness_tier": "NEAR_READY_TRAINABLE",
+                    "mandatory_coverage_pct": 75.0,
+                    "critical_cnt": 0,
+                    "moderate_cnt": 1,
+                    "minor_cnt": 2,
+                    "computed_at": "2026-12-29T08:57:00Z"
+                  },
+                  "human_panel_assessment": {
+                    "origin": "HUMAN_PANEL",
+                    "source_module": "DEV-21",
+                    "completed_interviews_count": 2,
+                    "average_rating": 4.4,
+                    "score_scale_min": 1,
+                    "score_scale_max": 5,
+                    "recommendation_summary": "Strong Hire (1), Hire (1) — strong SQL live problem solving.",
+                    "dimension_averages": {
+                      "sql_depth": 4.8,
+                      "bi_modeling": 4.0
+                    },
+                    "last_submitted_at": "2026-12-29T14:00:00Z"
+                  }
+                }
+              }
+            }
+          },
+          "400": { "$ref": "#/components/responses/BadRequest400" },
+          "401": { "$ref": "#/components/responses/Unauthorized401" },
+          "403": { "$ref": "#/components/responses/Forbidden403" },
+          "404": { "$ref": "#/components/responses/NotFound404" },
+          "429": { "$ref": "#/components/responses/TooManyRequests429" },
+          "500": { "$ref": "#/components/responses/InternalServerError500" }
+        }
+      }
+    },
+    "/api/jobs/{id}/rankings/rescore": {
+      "post": {
+        "operationId": "rescoreJobRankings",
+        "summary": "Explicitly trigger re-scoring for a job requisition (BR-008)",
+        "description": "Marks existing active evaluations as `OUTDATED_BENCHMARK` while retaining immutable historical versions, and enqueues fresh ranking/evaluation jobs. Allowed role: RECRUITER only.",
+        "tags": ["Rankings"],
+        "security": [{ "BearerAuth": [] }],
+        "parameters": [{ "$ref": "#/components/parameters/JobIdParam" }],
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/RescoreJobRankingsBody" },
+              "example": {
+                "reason": "Updated Senior BI requirement_version to v3 with revised DAX weight"
+              }
+            }
+          }
+        },
+        "responses": {
+          "202": {
+            "description": "Re-scoring accepted and enqueued.",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/RescoreJobRankingsResponse" },
+                "example": {
+                  "job_id": "job-bi-001",
+                  "tenant_id": "tenant-acme-001",
+                  "requirement_version": 3,
+                  "marked_outdated_count": 30,
+                  "enqueued_count": 30,
+                  "reason": "Updated Senior BI requirement_version to v3 with revised DAX weight",
+                  "requested_by": "user-rec-001",
+                  "requested_at": "2026-12-29T10:00:00Z"
+                }
+              }
+            }
+          },
+          "400": { "$ref": "#/components/responses/BadRequest400" },
+          "401": { "$ref": "#/components/responses/Unauthorized401" },
+          "403": { "$ref": "#/components/responses/Forbidden403" },
+          "404": { "$ref": "#/components/responses/NotFound404" },
+          "409": { "$ref": "#/components/responses/Conflict409" },
+          "429": { "$ref": "#/components/responses/TooManyRequests429" },
+          "500": { "$ref": "#/components/responses/InternalServerError500" }
+        }
+      }
+    },
+    "/api/evaluations/meta/reason-codes": {
+      "get": {
+        "operationId": "getEvaluationReasonCodes",
+        "summary": "List configured human override reason codes",
+        "description": "Serves config-driven override reason codes matching `reason_codes.yaml` so the frontend never hard-codes them. Allowed roles: any authenticated staff role.",
+        "tags": ["Metadata"],
+        "security": [{ "BearerAuth": [] }],
+        "responses": {
+          "200": {
+            "description": "Reason codes retrieved successfully.",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/ReasonCodesResponse" },
+                "example": {
+                  "version": "1.0.0",
+                  "items": [
+                    {
+                      "code": "DOMAIN_NUANCE_MISSED_BY_AI",
+                      "label": "Domain nuance missed by AI",
+                      "description": "Candidate holds relevant industry or technical domain depth that automated matching did not fully capture.",
+                      "requires_commentary": false,
+                      "active": true
+                    },
+                    {
+                      "code": "PORTFOLIO_STRONGER_THAN_CV",
+                      "label": "Portfolio / GitHub stronger than CV",
+                      "description": "External work samples, repositories, or portfolio artifacts demonstrate stronger capability than the resume text.",
+                      "requires_commentary": false,
+                      "active": true
+                    },
+                    {
+                      "code": "CV_OVERSTATED_ACTUAL_SKILL",
+                      "label": "CV overstated actual skill",
+                      "description": "Screening review or supporting evidence indicates actual proficiency is lower than keyword presence suggests.",
+                      "requires_commentary": false,
+                      "active": true
+                    },
+                    {
+                      "code": "NON_STANDARD_CAREER_PATH",
+                      "label": "Non-standard career path",
+                      "description": "Career trajectory, entrepreneurship, or cross-functional transition provides strong fit despite unconventional progression.",
+                      "requires_commentary": false,
+                      "active": true
+                    },
+                    {
+                      "code": "OTHER_DOCUMENTED_RATIONALE",
+                      "label": "Other documented rationale",
+                      "description": "Objective hiring rationale outside standard categories; written commentary is mandatory.",
+                      "requires_commentary": true,
+                      "active": true
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "401": { "$ref": "#/components/responses/Unauthorized401" },
+          "403": { "$ref": "#/components/responses/Forbidden403" },
+          "429": { "$ref": "#/components/responses/TooManyRequests429" },
+          "500": { "$ref": "#/components/responses/InternalServerError500" }
+        }
+      }
+    },
+    "/internal/v1/evaluations/result": {
+      "post": {
+        "operationId": "ingestInternalEvaluationResult",
+        "summary": "Persist an AI evaluation result produced by the FastAPI candidate_ranking service",
+        "description": "Internal service-to-service callback (Decision B4). Express enforces idempotency via `idempotency_key`, persists the immutable `CandidateEvaluation`, updates the Redis leaderboard zset, and emits domain events (`evaluation.completed` and optionally `evaluation.low_confidence`).",
+        "tags": ["Internal Callbacks"],
+        "security": [{ "ServiceJWT": [] }],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/InternalEvaluationResultBody" },
+              "example": {
+                "correlation_id": "corr-c1042-20261229",
+                "job_id": "job-bi-001",
+                "trigger": "INITIAL_EVALUATION",
+                "processing_ms": 1840,
+                "produced_at": "2026-12-29T09:00:00Z",
+                "evaluation": {
+                  "evaluation_id": "eval-c-1042-v1",
+                  "tenant_id": "tenant-acme-001",
+                  "application_id": "app-c-1042",
+                  "job_id": "job-bi-001",
+                  "match_id": "match-c-1042-v1",
+                  "gap_report_id": "gap-c-1042-v1",
+                  "cv_snapshot_id": "cv-snap-c-1042-v1",
+                  "requirement_version": 2,
+                  "scoring_policy_version": "policy-v1.0.0",
+                  "evaluation_version": 1,
+                  "status": "FALLBACK_COMPLETED",
+                  "rank_position": 1,
+                  "composite_compatibility_score": 84.6,
+                  "match_tier": "STRONG_FIT",
+                  "rank_components_json": {
+                    "semantic_composite_score": 84.6,
+                    "mandatory_coverage_ratio": 0.75,
+                    "readiness_index_score": 78.0,
+                    "proficiency_depth_score": 90.0,
+                    "rerank_score": 0.91,
+                    "rerank_alpha": 0.15,
+                    "penalty_cap_applied": false,
+                    "penalty_cap_value": null,
+                    "tiebreak_version": "1.0.0",
+                    "tiebreak_keys": [84.6, 3, 78.0, 0.91, "app-c-1042"]
+                  },
+                  "candidate_label": "Candidate #C-1042",
+                  "executive_summary": "",
+                  "dimension_scores_json": [],
+                  "strengths_json": [],
+                  "risks_and_flags_json": {
+                    "risks": [],
+                    "verification_flags": []
+                  },
+                  "proficiency_inferences_json": [],
+                  "suggested_questions_json": [],
+                  "evaluation_confidence": 0.92,
+                  "confidence_band": "HIGH",
+                  "low_confidence_alert_flag": false,
+                  "confidence_reasons": ["Rule fallback used for narrative generation"],
+                  "comparative_delta_attributes": {
+                    "mandatory_coverage_pct": 75.0,
+                    "critical_gap_count": 0,
+                    "moderate_gap_count": 1,
+                    "minor_gap_count": 2,
+                    "top_differentiators": [],
+                    "key_tradeoffs": []
+                  },
+                  "blind_mode_applied": true,
+                  "blind_policy_version": "blind-v1.0",
+                  "prompt_model_version": "rule-fallback-v1",
+                  "prompt_hash": "sha256:fallback",
+                  "reranker_version": "BAAI/bge-reranker-v2-m3",
+                  "schema_version": "1.0.0",
+                  "human_override_flag": false,
+                  "idempotency_key": "app-c-1042:cv-snap-c-1042-v1:2:policy-v1.0.0",
+                  "locked_at": null,
+                  "created_at": "2026-12-29T09:00:00Z"
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Evaluation persisted (or deduplicated idempotently).",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/InternalEvaluationResultAck" },
+                "example": {
+                  "accepted": true,
+                  "evaluation_id": "eval-c-1042-v1",
+                  "evaluation_version": 1,
+                  "idempotency_key": "app-c-1042:cv-snap-c-1042-v1:2:policy-v1.0.0",
+                  "deduplicated": false,
+                  "persisted_at": "2026-12-29T09:00:01Z"
+                }
+              }
+            }
+          },
+          "400": { "$ref": "#/components/responses/BadRequest400" },
+          "401": { "$ref": "#/components/responses/Unauthorized401" },
+          "403": { "$ref": "#/components/responses/Forbidden403" },
+          "404": { "$ref": "#/components/responses/NotFound404" },
+          "409": { "$ref": "#/components/responses/Conflict409" },
+          "429": { "$ref": "#/components/responses/TooManyRequests429" },
+          "500": { "$ref": "#/components/responses/InternalServerError500" }
+        }
+      }
+    }
+  }
+}
