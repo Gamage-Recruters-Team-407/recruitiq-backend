@@ -48,16 +48,26 @@
         "type": "http",
         "scheme": "bearer",
         "bearerFormat": "JWT",
-        "description": "User session JWT issued by DEV-04 Authentication with tenant_id and actor role claims."
+        "description": "User access JWT issued by DEV-04 Authentication (`POST /api/auth/login`). DEV-04 `UserRole` claims map to SRS §12.6 `ActorRole` as: `HR_MANAGER` -> `RECRUITER`, `HIRING_MANAGER` -> `HIRING_MANAGER`, `INTERVIEWER` -> `INTERVIEWER`, `ADMIN` -> `COMPANY_ADMIN`, `SUPER_ADMIN` -> `SUPER_ADMIN`, `JOB_SEEKER` -> `CANDIDATE` (denied on all DEV-16 routes). Tenant context is resolved from verified JWT claims (`tenantId` / `tenant_id` / `companyId`) or the `x-tenant-id` request header until DEV-05 embeds `tenantId` in DEV-04 JWTs (fails closed with `403 TENANT_CONTEXT_REQUIRED` on tenant-scoped routes)."
       },
       "ServiceJWT": {
         "type": "http",
         "scheme": "bearer",
         "bearerFormat": "JWT",
-        "description": "Internal service-to-service JWT issued for FastAPI AI Candidate Ranking callbacks. Holds no credentials for terminal Hire/Reject endpoints (BR-001)."
+        "description": "Internal HS256 service-to-service JWT (`token_type: \"service\"`, `iss: \"recruitiq-ai-service\"`, `aud: \"recruitiq-backend\"`) for FastAPI AI Candidate Ranking callbacks. Human user JWTs are rejected with `401`. Holds no credentials for terminal Hire/Reject endpoints (BR-001)."
       }
     },
     "parameters": {
+      "XTenantIdHeader": {
+        "name": "x-tenant-id",
+        "in": "header",
+        "required": false,
+        "description": "Tenant identifier header used when the verified DEV-04 JWT does not yet include a `tenantId` / `tenant_id` / `companyId` claim (required on all tenant-scoped DEV-16 endpoints; omitted on `GET /api/evaluations/meta/reason-codes`).",
+        "schema": {
+          "$ref": "#/components/schemas/EntityId"
+        },
+        "example": "tenant-acme-001"
+      },
       "JobIdParam": {
         "name": "id",
         "in": "path",
@@ -1762,6 +1772,7 @@
         "security": [{ "BearerAuth": [] }],
         "parameters": [
           { "$ref": "#/components/parameters/JobIdParam" },
+          { "$ref": "#/components/parameters/XTenantIdHeader" },
           {
             "name": "page",
             "in": "query",
@@ -1899,7 +1910,10 @@
         "description": "Returns the immutable multi-criteria evaluation scorecard per SRS §12.5 and §12.6 RBAC. Masked identity fields are omitted from JSON when blind screening is active.",
         "tags": ["Evaluations"],
         "security": [{ "BearerAuth": [] }],
-        "parameters": [{ "$ref": "#/components/parameters/EvaluationIdParam" }],
+        "parameters": [
+          { "$ref": "#/components/parameters/EvaluationIdParam" },
+          { "$ref": "#/components/parameters/XTenantIdHeader" }
+        ],
         "responses": {
           "200": {
             "description": "Candidate evaluation retrieved successfully.",
@@ -2189,7 +2203,10 @@
         "description": "Returns all AI evaluation versions and human overrides newest-first. Allowed roles: RECRUITER, assigned HIRING_MANAGER, COMPANY_ADMIN, SUPER_ADMIN (audit view).",
         "tags": ["Evaluations", "Overrides"],
         "security": [{ "BearerAuth": [] }],
-        "parameters": [{ "$ref": "#/components/parameters/EvaluationIdParam" }],
+        "parameters": [
+          { "$ref": "#/components/parameters/EvaluationIdParam" },
+          { "$ref": "#/components/parameters/XTenantIdHeader" }
+        ],
         "responses": {
           "200": {
             "description": "Evaluation version and override history retrieved successfully.",
@@ -2255,7 +2272,10 @@
         "description": "Appends a new audited EvaluationOverride record without mutating the baseline AI evaluation (FR-EVL-007, BR-016). Returns 409 Conflict if `locked_at` is set. Allowed roles: RECRUITER, assigned HIRING_MANAGER, COMPANY_ADMIN.",
         "tags": ["Overrides"],
         "security": [{ "BearerAuth": [] }],
-        "parameters": [{ "$ref": "#/components/parameters/EvaluationIdParam" }],
+        "parameters": [
+          { "$ref": "#/components/parameters/EvaluationIdParam" },
+          { "$ref": "#/components/parameters/XTenantIdHeader" }
+        ],
         "requestBody": {
           "required": true,
           "content": {
@@ -2309,7 +2329,8 @@
         "security": [{ "BearerAuth": [] }],
         "parameters": [
           { "$ref": "#/components/parameters/EvaluationIdParam" },
-          { "$ref": "#/components/parameters/QuestionIdParam" }
+          { "$ref": "#/components/parameters/QuestionIdParam" },
+          { "$ref": "#/components/parameters/XTenantIdHeader" }
         ],
         "requestBody": {
           "required": true,
@@ -2360,7 +2381,10 @@
         "description": "Returns four strictly separated blocks: (1) AI Semantic Match (DEV-15), (2) AI Evaluation Summary (DEV-16), (3) AI Skill Gap Readiness (DEV-17), and (4) Human Interview Panel Scorecard (DEV-21). Never blends AI and human scores. Allowed roles: RECRUITER, assigned HIRING_MANAGER.",
         "tags": ["Decision Profile"],
         "security": [{ "BearerAuth": [] }],
-        "parameters": [{ "$ref": "#/components/parameters/ApplicationIdParam" }],
+        "parameters": [
+          { "$ref": "#/components/parameters/ApplicationIdParam" },
+          { "$ref": "#/components/parameters/XTenantIdHeader" }
+        ],
         "responses": {
           "200": {
             "description": "Candidate Decision Profile retrieved successfully.",
@@ -2459,7 +2483,10 @@
         "description": "Marks existing active evaluations as `OUTDATED_BENCHMARK` while retaining immutable historical versions, and enqueues fresh ranking/evaluation jobs. Allowed role: RECRUITER only.",
         "tags": ["Rankings"],
         "security": [{ "BearerAuth": [] }],
-        "parameters": [{ "$ref": "#/components/parameters/JobIdParam" }],
+        "parameters": [
+          { "$ref": "#/components/parameters/JobIdParam" },
+          { "$ref": "#/components/parameters/XTenantIdHeader" }
+        ],
         "requestBody": {
           "required": false,
           "content": {
