@@ -1,5 +1,4 @@
 // DEV-11 | jobs | types
-// DEV-11 | jobs | types
 export type JobStatus =
   | 'DRAFT'
   | 'PENDING_APPROVAL'
@@ -9,9 +8,23 @@ export type JobStatus =
 
 export type EmploymentType = 'FULL_TIME' | 'PART_TIME' | 'CONTRACT' | 'INTERNSHIP';
 
+export type WorkArrangement = 'ON_SITE' | 'HYBRID' | 'REMOTE';
+
+export type SeniorityLevel =
+  | 'INTERN'
+  | 'JUNIOR'
+  | 'MID'
+  | 'SENIOR'
+  | 'LEAD'
+  | 'MANAGER'
+  | 'DIRECTOR';
+
+export type SalaryPeriod = 'HOURLY' | 'MONTHLY' | 'YEARLY';
+
 export type ScreeningQuestionType = 'TEXT' | 'YES_NO' | 'MULTIPLE_CHOICE';
 
 export interface ScreeningQuestion {
+  questionId: string;
   question: string;
   type: ScreeningQuestionType;
   required: boolean;
@@ -30,10 +43,21 @@ export interface CreateJobInput {
   category?: string;
   headcount: number;
   employmentType: EmploymentType;
+  workArrangement?: WorkArrangement;
+  seniorityLevel?: SeniorityLevel;
+  minExperienceYears?: number;
+  maxExperienceYears?: number;
+  salaryMin?: number;
+  salaryMax?: number;
+  salaryCurrency?: string;
+  salaryPeriod?: SalaryPeriod;
+  referenceNumber?: string;
   location?: string;
   isRemote?: boolean;
   description: string;
   requiredSkills?: string[];
+  niceToHaveSkills?: string[];
+  benefits?: string[];
   responsibilities?: string[];
   qualifications?: string[];
   screeningQuestions?: ScreeningQuestion[];
@@ -51,7 +75,15 @@ export interface ListJobsFilter {
   departmentId?: string;
   category?: string;
   employmentType?: EmploymentType;
+  workArrangement?: WorkArrangement;
+  seniorityLevel?: SeniorityLevel;
+  location?: string;
+  q?: string;
+  page?: number;
+  limit?: number;
 }
+
+export type PublicJobsFilter = Omit<ListJobsFilter, 'status'>;
 
 export interface CreateJobTemplateInput {
   name: string;
@@ -59,10 +91,21 @@ export interface CreateJobTemplateInput {
   departmentId: string;
   category?: string;
   employmentType: EmploymentType;
+  workArrangement?: WorkArrangement;
+  seniorityLevel?: SeniorityLevel;
+  minExperienceYears?: number;
+  maxExperienceYears?: number;
+  salaryMin?: number;
+  salaryMax?: number;
+  salaryCurrency?: string;
+  salaryPeriod?: SalaryPeriod;
+  referenceNumber?: string;
   location?: string;
   isRemote?: boolean;
   description: string;
   requiredSkills?: string[];
+  niceToHaveSkills?: string[];
+  benefits?: string[];
   responsibilities?: string[];
   qualifications?: string[];
   screeningQuestions?: ScreeningQuestion[];
