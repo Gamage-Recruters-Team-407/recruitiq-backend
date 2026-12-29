@@ -11,10 +11,11 @@ Phase 1 delivers the fully typed Pydantic v2 / OpenAPI 3.1 contract with explici
 
 from uuid import uuid4
 
-from fastapi import APIRouter, Path, status
+from fastapi import APIRouter, Depends, Path, status
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field
 
+from .auth import ServicePrincipal, verify_service_jwt
 from .schemas import (
     EvaluationGenerateRequest,
     EvaluationGenerateResponse,
@@ -83,6 +84,7 @@ router = APIRouter(tags=["DEV-16 Candidate Ranking & Evaluation"])
 )
 async def generate_candidate_evaluation(
     payload: EvaluationGenerateRequest,
+    _principal: ServicePrincipal = Depends(verify_service_jwt),
 ) -> JSONResponse:
     """Phase 1 contract stub returning HTTP 501 with SRS §24.3 error envelope."""
     ref_id = payload.correlation_id or f"ref-{uuid4().hex[:12]}"
@@ -124,6 +126,7 @@ async def rank_job_candidates(
         max_length=128,
         description="Target job requisition identifier.",
     ),
+    _principal: ServicePrincipal = Depends(verify_service_jwt),
 ) -> JSONResponse:
     """Phase 1 contract stub returning HTTP 501 with SRS §24.3 error envelope."""
     ref_id = payload.correlation_id or f"ref-{uuid4().hex[:12]}"

@@ -95,7 +95,12 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "ServiceJWT": []
+          }
+        ]
       }
     },
     "/internal/v1/jobs/{job_id}/rank": {
@@ -106,6 +111,11 @@
         "summary": "Compute deterministic advisory candidate ranking for a job requisition",
         "description": "Internal-only endpoint (service JWT). Ranks active applicants for a single tenant-scoped job requisition using DEV-15 composite scores, mandatory skill coverage, configurable penalty cap, top-K cross-encoder reranking, and versioned tie-breaking (AI-SPEC-05). Advisory only (BR-001).",
         "operationId": "rankJobCandidates",
+        "security": [
+          {
+            "ServiceJWT": []
+          }
+        ],
         "parameters": [
           {
             "name": "job_id",
@@ -2414,6 +2424,14 @@
         ],
         "title": "VerificationFlag",
         "description": "Neutral factual ambiguity requiring human screening clarification (SRS FR-EVL-002)."
+      }
+    },
+    "securitySchemes": {
+      "ServiceJWT": {
+        "type": "http",
+        "description": "Internal HS256 Service-to-Service Bearer JWT (token_type='service', iss in {'recruitiq-backend','recruitiq-ai-worker'}, aud='recruitiq-ai-service'). Human user JWTs are rejected.",
+        "scheme": "bearer",
+        "bearerFormat": "JWT"
       }
     }
   }
