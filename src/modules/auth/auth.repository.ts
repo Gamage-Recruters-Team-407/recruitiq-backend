@@ -1,2 +1,3 @@
-// DEV-04 | auth | repository
-export {};
+import { UsersRepository } from '../users/users.repository';
+
+export class AuthRepository extends UsersRepository {}
