@@ -1,12 +1,16 @@
 // DEV-11 | jobs | routes
-// DEV-11 | jobs | routes
 import { NextFunction, Response, Router } from 'express';
 import { DevAuthRequest, JobsController } from './jobs.controller';
 
 const router = Router();
 const controller = new JobsController();
 
-// Public discovery endpoints for DEV-13 (no auth required)
+// Dedicated public router for /api/public/jobs alias (duplicate logic නැතුව)
+export const publicJobsRouter = Router();
+publicJobsRouter.get('/', controller.listPublic);
+publicJobsRouter.get('/:id', controller.getPublicById);
+
+// Public discovery endpoints under /api/jobs/public (no auth required)
 router.get('/public', controller.listPublic);
 router.get('/public/:id', controller.getPublicById);
 
@@ -38,7 +42,6 @@ const tempRoles = (...roles: string[]) => {
 
 router.use(tempDevAuth);
 
-// Reusable job templates (placed before /:id routes)
 router.post(
   '/templates',
   tempRoles('HIRING_MANAGER', 'COMPANY_ADMIN', 'HR_MANAGER', 'RECRUITER'),

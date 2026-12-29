@@ -1,5 +1,5 @@
 // DEV-11 | jobs | repository
-// DEV-11 | jobs | repository
+import { randomUUID } from 'crypto';
 import mongoose, { Document, Model, Schema } from 'mongoose';
 import {
   CreateJobInput,
@@ -7,8 +7,12 @@ import {
   HiringTeamMember,
   JobStatus,
   ListJobsFilter,
+  PublicJobsFilter,
+  SalaryPeriod,
   ScreeningQuestion,
+  SeniorityLevel,
   UpdateJobInput,
+  WorkArrangement,
 } from './jobs.types';
 
 export interface JobDocument extends Document {
@@ -20,10 +24,21 @@ export interface JobDocument extends Document {
   category?: string;
   headcount: number;
   employmentType: string;
+  workArrangement?: WorkArrangement;
+  seniorityLevel?: SeniorityLevel;
+  minExperienceYears?: number;
+  maxExperienceYears?: number;
+  salaryMin?: number;
+  salaryMax?: number;
+  salaryCurrency?: string;
+  salaryPeriod?: SalaryPeriod;
+  referenceNumber?: string;
   location?: string;
   isRemote: boolean;
   description: string;
   requiredSkills: string[];
+  niceToHaveSkills: string[];
+  benefits: string[];
   responsibilities: string[];
   qualifications: string[];
   screeningQuestions: ScreeningQuestion[];
@@ -42,6 +57,7 @@ export interface JobDocument extends Document {
 
 const ScreeningQuestionSchema = new Schema<ScreeningQuestion>(
   {
+    questionId: { type: String, required: true, trim: true, default: () => randomUUID() },
     question: { type: String, required: true, trim: true },
     type: { type: String, required: true, enum: ['TEXT', 'YES_NO', 'MULTIPLE_CHOICE'] },
     required: { type: Boolean, default: false },
@@ -72,16 +88,31 @@ const JobSchema = new Schema<JobDocument>(
       required: true,
       enum: ['FULL_TIME', 'PART_TIME', 'CONTRACT', 'INTERNSHIP'],
     },
-    location: { type: String, trim: true },
+    workArrangement: { type: String, enum: ['ON_SITE', 'HYBRID', 'REMOTE'], index: true },
+    seniorityLevel: {
+      type: String,
+      enum: ['INTERN', 'JUNIOR', 'MID', 'SENIOR', 'LEAD', 'MANAGER', 'DIRECTOR'],
+      index: true,
+    },
+    minExperienceYears: { type: Number, min: 0 },
+    maxExperienceYears: { type: Number, min: 0 },
+    salaryMin: { type: Number, min: 0 },
+    salaryMax: { type: Number, min: 0 },
+    salaryCurrency: { type: String, trim: true },
+    salaryPeriod: { type: String, enum: ['HOURLY', 'MONTHLY', 'YEARLY'] },
+    referenceNumber: { type: String, trim: true, index: true },
+    location: { type: String, trim: true, index: true },
     isRemote: { type: Boolean, default: false },
     description: { type: String, required: true, trim: true },
     requiredSkills: [{ type: String, trim: true }],
+    niceToHaveSkills: [{ type: String, trim: true }],
+    benefits: [{ type: String, trim: true }],
     responsibilities: [{ type: String, trim: true }],
     qualifications: [{ type: String, trim: true }],
     screeningQuestions: [ScreeningQuestionSchema],
     hiringTeam: [HiringTeamMemberSchema],
     recruitmentRequestId: { type: String, trim: true },
-    jobRequirementVersionId: { type: String, trim: true },
+    jobRequirementVersionId: { type: String, trim: true, index: true },
     status: {
       type: String,
       required: true,
@@ -92,7 +123,7 @@ const JobSchema = new Schema<JobDocument>(
     isPublic: { type: Boolean, default: true, index: true },
     version: { type: Number, default: 1 },
     publishedAt: { type: Date },
-    closingDate: { type: Date },
+    closingDate: { type: Date, index: true },
     closedAt: { type: Date },
   },
   { timestamps: true }
@@ -104,7 +135,59 @@ export const JobModel: Model<JobDocument> =
   mongoose.models.JobRequisition || mongoose.model<JobDocument>('JobRequisition', JobSchema);
 
 const PUBLIC_PROJECTION =
-  'tenantId companyName title departmentId category headcount employmentType location isRemote description requiredSkills responsibilities qualifications screeningQuestions jobRequirementVersionId status isPublic version publishedAt closingDate';
+  'tenantId companyName title departmentId category headcount employmentType workArrangement seniorityLevel minExperienceYears maxExperienceYears salaryMin salaryMax salaryCurrency salaryPeriod referenceNumber location isRemote description requiredSkills niceToHaveSkills benefits responsibilities qualifications screeningQuestions jobRequirementVersionId status isPublic version publishedAt closingDate';
+
+function escapeRegex(input: string): string {
+  return input.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function buildSearchAndLocationQuery(filter: ListJobsFilter): Record<string, unknown> {
+  const query: Record<string, unknown> = {};
+  if (filter.status) query.status = filter.status;
+  if (filter.departmentId) query.departmentId = filter.departmentId;
+  if (filter.category) query.category = filter.category;
+  if (filter.employmentType) query.employmentType = filter.employmentType;
+  if (filter.workArrangement) query.workArrangement = filter.workArrangement;
+  if (filter.seniorityLevel) query.seniorityLevel = filter.seniorityLevel;
+
+  const andClauses: Record<string, unknown>[] = [];
+
+  if (filter.location?.trim()) {
+    const locRegex = new RegExp(escapeRegex(filter.location.trim()), 'i');
+    andClauses.push({
+      $or: [{ location: locRegex }, ...(filter.workArrangement ? [] : [{ workArrangement: 'REMOTE' }])],
+    });
+  }
+
+  if (filter.q?.trim()) {
+    const qRegex = new RegExp(escapeRegex(filter.q.trim()), 'i');
+    andClauses.push({
+      $or: [
+        { title: qRegex },
+        { companyName: qRegex },
+        { referenceNumber: qRegex },
+        { requiredSkills: qRegex },
+        { niceToHaveSkills: qRegex },
+      ],
+    });
+  }
+
+  if (andClauses.length > 0) {
+    query.$and = andClauses;
+  }
+
+  return query;
+}
+
+export interface PaginatedResult<T> {
+  items: T[];
+  pagination: {
+    page: number;
+    limit: number;
+    total: number;
+    totalPages: number;
+  };
+}
 
 export class JobsRepository {
   async create(
@@ -121,34 +204,79 @@ export class JobsRepository {
     });
   }
 
-  async findAllByTenant(tenantId: string, filter: ListJobsFilter): Promise<JobDocument[]> {
-    const query: Record<string, unknown> = { tenantId };
-    if (filter.status) query.status = filter.status;
-    if (filter.departmentId) query.departmentId = filter.departmentId;
-    if (filter.category) query.category = filter.category;
-    if (filter.employmentType) query.employmentType = filter.employmentType;
+  async setVersionId(id: string, tenantId: string, jobRequirementVersionId: string): Promise<void> {
+    await JobModel.updateOne(
+      { _id: id, tenantId },
+      { $set: { jobRequirementVersionId } }
+    ).exec();
+  }
 
-    return JobModel.find(query).sort({ createdAt: -1 }).exec();
+  async findAllByTenant(
+    tenantId: string,
+    filter: ListJobsFilter
+  ): Promise<PaginatedResult<JobDocument>> {
+    const page = Math.max(1, filter.page ?? 1);
+    const limit = Math.min(100, Math.max(1, filter.limit ?? 20));
+    const skip = (page - 1) * limit;
+
+    const query = { tenantId, ...buildSearchAndLocationQuery(filter) };
+    const [items, total] = await Promise.all([
+      JobModel.find(query).sort({ createdAt: -1 }).skip(skip).limit(limit).exec(),
+      JobModel.countDocuments(query).exec(),
+    ]);
+
+    return {
+      items,
+      pagination: { page, limit, total, totalPages: Math.ceil(total / limit) || 1 },
+    };
   }
 
   async findPublishedPublic(
-    filter: Omit<ListJobsFilter, 'status'>
-  ): Promise<Partial<JobDocument>[]> {
-    const query: Record<string, unknown> = { status: 'PUBLISHED', isPublic: true };
-    if (filter.departmentId) query.departmentId = filter.departmentId;
-    if (filter.category) query.category = filter.category;
-    if (filter.employmentType) query.employmentType = filter.employmentType;
+    filter: PublicJobsFilter
+  ): Promise<PaginatedResult<Partial<JobDocument>>> {
+    const page = Math.max(1, filter.page ?? 1);
+    const limit = Math.min(100, Math.max(1, filter.limit ?? 20));
+    const skip = (page - 1) * limit;
+    const now = new Date();
 
-    return JobModel.find(query)
-      .select(PUBLIC_PROJECTION)
-      .sort({ publishedAt: -1 })
-      .lean()
-      .exec();
+    const baseQuery = buildSearchAndLocationQuery({ ...filter, status: 'PUBLISHED' });
+    const query: Record<string, unknown> = {
+      ...baseQuery,
+      status: 'PUBLISHED',
+      isPublic: true,
+      $and: [
+        ...((baseQuery.$and as Record<string, unknown>[] | undefined) ?? []),
+        { $or: [{ closingDate: { $exists: false } }, { closingDate: null }, { closingDate: { $gt: now } }] },
+      ],
+    };
+
+    const [items, total] = await Promise.all([
+      JobModel.find(query)
+        .select(PUBLIC_PROJECTION)
+        .sort({ publishedAt: -1 })
+        .skip(skip)
+        .limit(limit)
+        .lean()
+        .exec(),
+      JobModel.countDocuments(query).exec(),
+    ]);
+
+    return {
+      items,
+      pagination: { page, limit, total, totalPages: Math.ceil(total / limit) || 1 },
+    };
   }
 
   async findPublishedPublicById(id: string): Promise<Partial<JobDocument> | null> {
     if (!mongoose.isValidObjectId(id)) return null;
-    return JobModel.findOne({ _id: id, status: 'PUBLISHED', isPublic: true })
+    const now = new Date();
+
+    return JobModel.findOne({
+      _id: id,
+      status: 'PUBLISHED',
+      isPublic: true,
+      $or: [{ closingDate: { $exists: false } }, { closingDate: null }, { closingDate: { $gt: now } }],
+    })
       .select(PUBLIC_PROJECTION)
       .lean()
       .exec();
@@ -157,6 +285,13 @@ export class JobsRepository {
   async findByIdAndTenant(id: string, tenantId: string): Promise<JobDocument | null> {
     if (!mongoose.isValidObjectId(id)) return null;
     return JobModel.findOne({ _id: id, tenantId }).exec();
+  }
+
+  async findByRecruitmentRequestId(
+    recruitmentRequestId: string,
+    tenantId: string
+  ): Promise<JobDocument | null> {
+    return JobModel.findOne({ recruitmentRequestId, tenantId }).exec();
   }
 
   async updateByIdAndTenant(
@@ -209,10 +344,21 @@ export interface JobRequisitionVersionDocument extends Document {
   category?: string;
   headcount: number;
   employmentType: string;
+  workArrangement?: WorkArrangement;
+  seniorityLevel?: SeniorityLevel;
+  minExperienceYears?: number;
+  maxExperienceYears?: number;
+  salaryMin?: number;
+  salaryMax?: number;
+  salaryCurrency?: string;
+  salaryPeriod?: SalaryPeriod;
+  referenceNumber?: string;
   location?: string;
   isRemote: boolean;
   description: string;
   requiredSkills: string[];
+  niceToHaveSkills: string[];
+  benefits: string[];
   responsibilities: string[];
   qualifications: string[];
   screeningQuestions: ScreeningQuestion[];
@@ -234,10 +380,21 @@ const JobRequisitionVersionSchema = new Schema<JobRequisitionVersionDocument>(
     category: { type: String },
     headcount: { type: Number, required: true },
     employmentType: { type: String, required: true },
+    workArrangement: { type: String },
+    seniorityLevel: { type: String },
+    minExperienceYears: { type: Number },
+    maxExperienceYears: { type: Number },
+    salaryMin: { type: Number },
+    salaryMax: { type: Number },
+    salaryCurrency: { type: String },
+    salaryPeriod: { type: String },
+    referenceNumber: { type: String },
     location: { type: String },
     isRemote: { type: Boolean, default: false },
     description: { type: String, required: true },
     requiredSkills: [{ type: String }],
+    niceToHaveSkills: [{ type: String }],
+    benefits: [{ type: String }],
     responsibilities: [{ type: String }],
     qualifications: [{ type: String }],
     screeningQuestions: [{ type: Schema.Types.Mixed }],
@@ -273,10 +430,21 @@ export class JobRequisitionVersionRepository {
       category: job.category,
       headcount: job.headcount,
       employmentType: job.employmentType,
+      workArrangement: job.workArrangement,
+      seniorityLevel: job.seniorityLevel,
+      minExperienceYears: job.minExperienceYears,
+      maxExperienceYears: job.maxExperienceYears,
+      salaryMin: job.salaryMin,
+      salaryMax: job.salaryMax,
+      salaryCurrency: job.salaryCurrency,
+      salaryPeriod: job.salaryPeriod,
+      referenceNumber: job.referenceNumber,
       location: job.location,
       isRemote: job.isRemote,
       description: job.description,
       requiredSkills: job.requiredSkills,
+      niceToHaveSkills: job.niceToHaveSkills,
+      benefits: job.benefits,
       responsibilities: job.responsibilities,
       qualifications: job.qualifications,
       screeningQuestions: job.screeningQuestions,
@@ -306,10 +474,21 @@ export interface JobTemplateDocument extends Document {
   departmentId: string;
   category?: string;
   employmentType: string;
+  workArrangement?: WorkArrangement;
+  seniorityLevel?: SeniorityLevel;
+  minExperienceYears?: number;
+  maxExperienceYears?: number;
+  salaryMin?: number;
+  salaryMax?: number;
+  salaryCurrency?: string;
+  salaryPeriod?: SalaryPeriod;
+  referenceNumber?: string;
   location?: string;
   isRemote: boolean;
   description: string;
   requiredSkills: string[];
+  niceToHaveSkills: string[];
+  benefits: string[];
   responsibilities: string[];
   qualifications: string[];
   screeningQuestions: ScreeningQuestion[];
@@ -330,10 +509,24 @@ const JobTemplateSchema = new Schema<JobTemplateDocument>(
       required: true,
       enum: ['FULL_TIME', 'PART_TIME', 'CONTRACT', 'INTERNSHIP'],
     },
+    workArrangement: { type: String, enum: ['ON_SITE', 'HYBRID', 'REMOTE'] },
+    seniorityLevel: {
+      type: String,
+      enum: ['INTERN', 'JUNIOR', 'MID', 'SENIOR', 'LEAD', 'MANAGER', 'DIRECTOR'],
+    },
+    minExperienceYears: { type: Number, min: 0 },
+    maxExperienceYears: { type: Number, min: 0 },
+    salaryMin: { type: Number, min: 0 },
+    salaryMax: { type: Number, min: 0 },
+    salaryCurrency: { type: String, trim: true },
+    salaryPeriod: { type: String, enum: ['HOURLY', 'MONTHLY', 'YEARLY'] },
+    referenceNumber: { type: String, trim: true },
     location: { type: String, trim: true },
     isRemote: { type: Boolean, default: false },
     description: { type: String, required: true, trim: true },
     requiredSkills: [{ type: String, trim: true }],
+    niceToHaveSkills: [{ type: String, trim: true }],
+    benefits: [{ type: String, trim: true }],
     responsibilities: [{ type: String, trim: true }],
     qualifications: [{ type: String, trim: true }],
     screeningQuestions: [ScreeningQuestionSchema],

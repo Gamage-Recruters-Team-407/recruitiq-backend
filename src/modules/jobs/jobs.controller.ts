@@ -1,5 +1,4 @@
 // DEV-11 | jobs | controller
-// DEV-11 | jobs | controller
 import { NextFunction, Request, Response } from 'express';
 import { JobsService } from './jobs.service';
 import {
@@ -8,10 +7,21 @@ import {
   createJobTemplateSchema,
   updateJobSchema,
 } from './jobs.validation';
-import { EmploymentType, JobStatus } from './jobs.types';
+import {
+  EmploymentType,
+  JobStatus,
+  SeniorityLevel,
+  WorkArrangement,
+} from './jobs.types';
 
 export interface DevAuthRequest extends Request {
   devUser?: { id: string; role: string; tenantId: string };
+}
+
+function parsePositiveInt(value: unknown, fallback: number): number {
+  if (typeof value !== 'string') return fallback;
+  const parsed = Number.parseInt(value, 10);
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : fallback;
 }
 
 export class JobsController {
@@ -42,7 +52,7 @@ export class JobsController {
   list = async (req: DevAuthRequest, res: Response, next: NextFunction) => {
     try {
       const { tenantId } = req.devUser!;
-      const items = await this.service.listByTenant(tenantId, {
+      const result = await this.service.listByTenant(tenantId, {
         status: typeof req.query.status === 'string' ? (req.query.status as JobStatus) : undefined,
         departmentId: typeof req.query.departmentId === 'string' ? req.query.departmentId : undefined,
         category: typeof req.query.category === 'string' ? req.query.category : undefined,
@@ -50,8 +60,20 @@ export class JobsController {
           typeof req.query.employmentType === 'string'
             ? (req.query.employmentType as EmploymentType)
             : undefined,
+        workArrangement:
+          typeof req.query.workArrangement === 'string'
+            ? (req.query.workArrangement as WorkArrangement)
+            : undefined,
+        seniorityLevel:
+          typeof req.query.seniorityLevel === 'string'
+            ? (req.query.seniorityLevel as SeniorityLevel)
+            : undefined,
+        location: typeof req.query.location === 'string' ? req.query.location : undefined,
+        q: typeof req.query.q === 'string' ? req.query.q : undefined,
+        page: parsePositiveInt(req.query.page, 1),
+        limit: parsePositiveInt(req.query.limit, 20),
       });
-      return res.json({ data: items });
+      return res.json({ data: result.items, pagination: result.pagination });
     } catch (err) {
       next(err);
     }
@@ -59,15 +81,27 @@ export class JobsController {
 
   listPublic = async (req: Request, res: Response, next: NextFunction) => {
     try {
-      const items = await this.service.listPublishedPublic({
+      const result = await this.service.listPublishedPublic({
         departmentId: typeof req.query.departmentId === 'string' ? req.query.departmentId : undefined,
         category: typeof req.query.category === 'string' ? req.query.category : undefined,
         employmentType:
           typeof req.query.employmentType === 'string'
             ? (req.query.employmentType as EmploymentType)
             : undefined,
+        workArrangement:
+          typeof req.query.workArrangement === 'string'
+            ? (req.query.workArrangement as WorkArrangement)
+            : undefined,
+        seniorityLevel:
+          typeof req.query.seniorityLevel === 'string'
+            ? (req.query.seniorityLevel as SeniorityLevel)
+            : undefined,
+        location: typeof req.query.location === 'string' ? req.query.location : undefined,
+        q: typeof req.query.q === 'string' ? req.query.q : undefined,
+        page: parsePositiveInt(req.query.page, 1),
+        limit: parsePositiveInt(req.query.limit, 20),
       });
-      return res.json({ data: items });
+      return res.json({ data: result.items, pagination: result.pagination });
     } catch (err) {
       next(err);
     }
