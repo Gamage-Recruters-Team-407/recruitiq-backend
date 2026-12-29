@@ -20,6 +20,7 @@ export const connectDB = async (): Promise<void> => {
   }
 
   await mongoose.connect(uri, {
+    dbName: process.env.MONGODB_DB_NAME || "recruitiq_dev",
     maxPoolSize: 5,
     serverSelectionTimeoutMS: 10000,
   });
