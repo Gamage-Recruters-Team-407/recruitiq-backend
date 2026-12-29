@@ -1,0 +1,59 @@
+# DEV-16 Candidate Ranking & Evaluation — Multi-Criteria Evaluation Rubric
+# Authoritative reference: SRS §12.2 (FR-EVL-001), §12.4, Decision B6
+
+version: "1.0.0"
+default_scale: ZERO_TO_100
+supported_scales:
+  - ZERO_TO_100
+  - ONE_TO_FIVE
+
+dimensions:
+  - key: CORE_TECHNICAL_COMPETENCE
+    display_name: "Core Technical Competence"
+    srs_label: "Technical & Role Competency"
+    criteria: "Alignment of verified technical skills, frameworks, and proficiency depth against mandatory job criteria."
+    evidence_sources:
+      - ParsedSkills
+      - ProjectTechStack
+      - JobRoles
+
+  - key: PRACTICAL_EXPERIENCE_DEPTH
+    display_name: "Practical Experience Depth"
+    srs_label: "Experience Depth & Relevance"
+    criteria: "Duration, recency, and contextual similarity of prior roles relative to target job responsibilities."
+    evidence_sources:
+      - ChronologicalWorkHistory
+      - RoleDescriptions
+
+  - key: SENIORITY_LEADERSHIP_FIT
+    display_name: "Seniority & Leadership Fit"
+    srs_label: "Seniority & Ownership Scope"
+    criteria: "Indicators of independent delivery, system design, team leadership, stakeholder management, or mentorship."
+    evidence_sources:
+      - ActionVerbs
+      - Titles
+      - ScopeAndTeamMetrics
+
+  - key: DOMAIN_INDUSTRY_ALIGNMENT
+    display_name: "Domain & Industry Alignment"
+    srs_label: "Domain & Industry Fit"
+    criteria: "Exposure to the employer's industry vertical (e.g., FinTech, Healthcare, Retail, SaaS, Manufacturing)."
+    evidence_sources:
+      - EmployerIndustryContext
+      - ProjectDomains
+
+  - key: ACADEMIC_CERTIFICATION_READINESS
+    display_name: "Academic & Certification Readiness"
+    srs_label: "Education & Credentials"
+    criteria: "Alignment with academic degree thresholds and relevant industry certifications or licenses."
+    evidence_sources:
+      - EducationHistory
+      - LicensesAndCertifications
+
+  - key: CAREER_PROGRESSION_CONSISTENCY
+    display_name: "Career Progression Consistency"
+    srs_label: "Career Progression & Stability"
+    criteria: "Upward responsibility trajectory and coherent skill evolution presented neutrally without discriminatory age bias."
+    evidence_sources:
+      - RoleProgressionTimeline
+      - ContinuousLearning
