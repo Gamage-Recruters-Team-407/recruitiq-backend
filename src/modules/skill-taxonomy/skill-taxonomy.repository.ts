@@ -3,6 +3,8 @@
 import { randomUUID } from 'crypto';
 import mongoose, { Document, Model, Schema } from 'mongoose';
 import {
+  CreateRelationInput,
+  CreateSkillInput,
   ListSkillsFilter,
   PROPOSAL_SOURCES,
   PROPOSAL_STATUSES,
@@ -12,6 +14,7 @@ import {
   SKILL_CATEGORIES,
   SKILL_RELATION_TYPES,
   SKILL_STATUSES,
+  SkillHistoryItem,
   SkillCategory,
   SkillRelationType,
   SkillStatus,
@@ -33,6 +36,7 @@ export interface MasterSkillDocument extends Document {
   learningTopicTags: string[];
   status: SkillStatus;
   version: number;
+  history?: SkillHistoryItem[];
   createdAt: Date;
   updatedAt: Date;
 }
@@ -44,6 +48,22 @@ const ProficiencyCriteriaSchema = new Schema<ProficiencyCriteria>(
     intermediate: { type: String, trim: true },
     advanced: { type: String, trim: true },
     expert: { type: String, trim: true },
+  },
+  { _id: false }
+);
+
+// Old versions of a skill, so past match results can still be explained (FR-ADM-003)
+const SkillHistorySchema = new Schema<SkillHistoryItem>(
+  {
+    version: { type: Number, required: true },
+    name: { type: String, required: true },
+    category: { type: String, required: true },
+    domain: { type: String, required: true },
+    description: { type: String },
+    proficiencyCriteria: { type: ProficiencyCriteriaSchema },
+    learningTopicTags: [{ type: String }],
+    status: { type: String, required: true },
+    replacedAt: { type: Date, required: true },
   },
   { _id: false }
 );
@@ -74,6 +94,8 @@ const MasterSkillSchema = new Schema<MasterSkillDocument>(
     status: { type: String, required: true, enum: SKILL_STATUSES, default: 'ACTIVE' },
     // Goes up when the skill is changed (FR-ADM-003 versioning)
     version: { type: Number, required: true, min: 1, default: 1 },
+    // select: false = not loaded in normal queries, to keep them fast
+    history: { type: [SkillHistorySchema], select: false },
   },
   { timestamps: true } // adds createdAt and updatedAt automatically
 );
@@ -216,6 +238,67 @@ export class SkillTaxonomyRepository {
     ]);
 
     return { items, total };
+  }
+
+  // Saves a new skill. skillId, status and version are added by the schema defaults.
+  async createSkill(input: CreateSkillInput, normalizedName: string) {
+    return MasterSkillModel.create({ ...input, normalizedName });
+  }
+
+  // Finds a link between two skills, in either direction
+  async findRelationBetween(skillIdA: string, skillIdB: string) {
+    return SkillRelationModel.findOne({
+      $or: [
+        { sourceSkillId: skillIdA, targetSkillId: skillIdB },
+        { sourceSkillId: skillIdB, targetSkillId: skillIdA },
+      ],
+    }).exec();
+  }
+
+  // Saves a new link between two skills
+  async createRelation(sourceSkillId: string, input: CreateRelationInput) {
+    return SkillRelationModel.create({ sourceSkillId, ...input });
+  }
+
+  // Finds one skill by its normalized name (active or archived)
+  async findSkillByName(normalizedName: string) {
+    return MasterSkillModel.findOne({ normalizedName }).exec();
+  }
+
+  // Saves a new alias for a skill
+  async createAlias(skillId: string, aliasText: string, normalizedAlias: string) {
+    return SkillAliasModel.create({ skillId, aliasText, normalizedAlias });
+  }
+
+  // Finds one skill by its official ID (active or archived)
+  async findSkillById(skillId: string) {
+    return MasterSkillModel.findOne({ skillId }).exec();
+  }
+
+  // Updates a skill, increases its version, and keeps the old definition.
+  // Returns null if someone else changed the skill at the same time.
+  async updateSkill(current: MasterSkillDocument, changes: Record<string, unknown>) {
+    const oldDefinition: SkillHistoryItem = {
+      version: current.version,
+      name: current.name,
+      category: current.category,
+      domain: current.domain,
+      description: current.description,
+      proficiencyCriteria: current.proficiencyCriteria,
+      learningTopicTags: current.learningTopicTags,
+      status: current.status,
+      replacedAt: new Date(),
+    };
+
+    return MasterSkillModel.findOneAndUpdate(
+      { skillId: current.skillId, version: current.version }, // find this exact version
+      {
+        $set: changes, // new values
+        $inc: { version: 1 }, // version + 1
+        $push: { history: oldDefinition }, // keep the old values
+      },
+      { returnDocument: 'after', runValidators: true } // return the updated skill
+    ).exec();
   }
 
   // Returns all aliases of the given skills in one query

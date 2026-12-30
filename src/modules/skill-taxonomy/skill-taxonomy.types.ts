@@ -89,3 +89,51 @@ export interface NormalizedSkill {
   category: SkillCategory | null;
   version: number | null;
 }
+
+
+// ---------- POST /api/skills ----------
+
+// Data needed to create a new official skill
+export interface CreateSkillInput {
+  name: string;
+  category: SkillCategory;
+  domain: string;
+  description?: string;
+  proficiencyCriteria?: ProficiencyCriteria;
+  learningTopicTags: string[];
+}
+
+
+// ---------- PATCH /api/skills/:id ----------
+
+// Every field is optional: send only what should change
+export type UpdateSkillInput = Partial<CreateSkillInput> & { status?: SkillStatus };
+
+// Old definition of a skill, kept when the skill is changed (FR-ADM-003)
+export interface SkillHistoryItem {
+  version: number;
+  name: string;
+  category: SkillCategory;
+  domain: string;
+  description?: string;
+  proficiencyCriteria?: ProficiencyCriteria;
+  learningTopicTags: string[];
+  status: SkillStatus;
+  replacedAt: Date;
+}
+
+
+// ---------- POST /api/skills/:id/relations ----------
+
+// The source skill ID comes from the URL, the rest comes from the body
+export interface CreateRelationInput {
+  targetSkillId: string;
+  relationType: SkillRelationType;
+  proximityWeight: number;
+}
+
+// The relation format sent to the client
+export interface SkillRelationResponse extends CreateRelationInput {
+  relationId: string;
+  sourceSkillId: string;
+}

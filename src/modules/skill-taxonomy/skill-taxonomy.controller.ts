@@ -3,13 +3,91 @@
 import { NextFunction, Request, Response } from 'express';
 import { SkillTaxonomyService } from './skill-taxonomy.service';
 import {
+  createAliasSchema,
+  createRelationSchema,
+  createSkillSchema,
   listSkillsSchema,
   normalizeSkillsSchema,
   searchSkillsSchema,
+  updateSkillSchema,
 } from './skill-taxonomy.validation';
 
 export class SkillTaxonomyController {
   constructor(private readonly service = new SkillTaxonomyService()) {}
+
+  // POST /api/skills
+  create = async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const parsed = createSkillSchema.safeParse(req.body);
+      if (!parsed.success) {
+        return res.status(400).json({
+          message: 'Validation failed',
+          errors: parsed.error.flatten(),
+        });
+      }
+
+      const skill = await this.service.createSkill(parsed.data);
+      return res.status(201).json({ data: skill }); // 201 = created
+    } catch (err) {
+      next(err);
+    }
+  };
+
+  // PATCH /api/skills/:id
+  update = async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const parsed = updateSkillSchema.safeParse(req.body);
+      if (!parsed.success) {
+        return res.status(400).json({
+          message: 'Validation failed',
+          errors: parsed.error.flatten(),
+        });
+      }
+
+      // req.params.id is the skillId written in the URL
+      const skill = await this.service.updateSkill(String(req.params.id), parsed.data);
+      return res.json({ data: skill });
+    } catch (err) {
+      next(err);
+    }
+  };
+
+ 
+  // POST /api/skills/:id/aliases
+  addAlias = async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const parsed = createAliasSchema.safeParse(req.body);
+      if (!parsed.success) {
+        return res.status(400).json({
+          message: 'Validation failed',
+          errors: parsed.error.flatten(),
+        });
+      }
+
+      const skill = await this.service.addAlias(String(req.params.id), parsed.data.aliasText);
+      return res.status(201).json({ data: skill });
+    } catch (err) {
+      next(err);
+    }
+  };
+
+  // POST /api/skills/:id/relations
+  addRelation = async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const parsed = createRelationSchema.safeParse(req.body);
+      if (!parsed.success) {
+        return res.status(400).json({
+          message: 'Validation failed',
+          errors: parsed.error.flatten(),
+        });
+      }
+
+      const relation = await this.service.addRelation(String(req.params.id), parsed.data);
+      return res.status(201).json({ data: relation });
+    } catch (err) {
+      next(err);
+    }
+  };
 
   // POST /api/skills/normalize
   normalize = async (req: Request, res: Response, next: NextFunction) => {

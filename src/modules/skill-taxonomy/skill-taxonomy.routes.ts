@@ -1,7 +1,7 @@
 // DEV-10 | skill-taxonomy | routes
 // Connects each URL to a controller function.
 import { Router } from 'express';
-import { authenticate } from '../../middlewares/auth.middleware';
+import { authenticate, authorize } from '../../middlewares/auth.middleware';
 import { SkillTaxonomyController } from './skill-taxonomy.controller';
 
 const router = Router();
@@ -13,5 +13,11 @@ router.use(authenticate);
 router.get('/', controller.list);
 router.get('/search', controller.search);
 router.post('/normalize', controller.normalize);
+
+// Only a Super Admin can create skills (SRS 19.7)
+router.post('/', authorize('SUPER_ADMIN'), controller.create);
+router.patch('/:id', authorize('SUPER_ADMIN'), controller.update);
+router.post('/:id/aliases', authorize('SUPER_ADMIN'), controller.addAlias);
+router.post('/:id/relations', authorize('SUPER_ADMIN'), controller.addRelation);
 
 export default router;
