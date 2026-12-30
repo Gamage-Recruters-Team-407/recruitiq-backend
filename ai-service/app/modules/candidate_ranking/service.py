@@ -1,8 +1,9 @@
 """DEV-16 Candidate Ranking & Evaluation — Application Service Layer.
 
 Wraps `CandidateRankingEngine` with request validation, timing telemetry, and
-port/adapter convenience orchestration (`rank_job_from_adapters`) for both
-synchronous FastAPI endpoints and async worker jobs.
+port/adapter convenience orchestration for both:
+- `RankingService` (`POST /internal/v1/jobs/{job_id}/rank`)
+- `EvaluationService` (`POST /ai/v1/evaluations/generate`)
 """
 
 from __future__ import annotations
@@ -13,11 +14,17 @@ from typing import Optional
 
 from .adapters.mock.registry import MockAdapterBundle
 from .engine import CandidateRankingEngine
-from .schemas import RankJobRequest, RankJobResponse
+from .ports.llm import EvaluationLLMPort
+from .schemas import (
+    EvaluationGenerateRequest,
+    EvaluationGenerateResponse,
+    RankJobRequest,
+    RankJobResponse,
+)
 
 
 class RankingValidationError(ValueError):
-    """Raised when ranking request parameters or tenant governance checks fail."""
+    """Raised when ranking or evaluation service request parameters fail validation."""
 
 
 class RankingService:
@@ -146,9 +153,134 @@ class RankingService:
         )
 
 
+class EvaluationService:
+    """Service layer exposing Phase 3 grounded evaluation generation for DEV-16."""
+
+    def __init__(
+        self,
+        engine: Optional[CandidateRankingEngine] = None,
+    ) -> None:
+        self._engine = engine if engine is not None else CandidateRankingEngine()
+
+    @property
+    def engine(self) -> CandidateRankingEngine:
+        """Return the underlying `CandidateRankingEngine`."""
+        return self._engine
+
+    def evaluate_candidate(
+        self,
+        request: EvaluationGenerateRequest,
+        *,
+        llm_adapter: Optional[EvaluationLLMPort] = None,
+        computed_at: Optional[datetime] = None,
+    ) -> EvaluationGenerateResponse:
+        """Run the grounded evaluation synthesis pipeline and measure `processing_ms`."""
+        if not request.scoring_policy_version.strip():
+            raise RankingValidationError("scoring_policy_version must be non-empty.")
+
+        started = time.perf_counter()
+        evaluation, fallback_used, warnings = self._engine.evaluate_candidate(
+            request,
+            llm_adapter=llm_adapter,
+            computed_at=computed_at,
+        )
+        processing_ms = max(0, int((time.perf_counter() - started) * 1000))
+
+        return EvaluationGenerateResponse(
+            evaluation=evaluation,
+            fallback_used=fallback_used,
+            warnings=warnings,
+            processing_ms=processing_ms,
+        )
+
+    def evaluate_candidate_from_adapters(
+        self,
+        tenant_id: str,
+        application_id: str,
+        bundle: MockAdapterBundle,
+        *,
+        evaluation_version: int = 1,
+        scoring_policy_version: Optional[str] = None,
+        correlation_id: Optional[str] = None,
+        llm_adapter: Optional[EvaluationLLMPort] = None,
+        computed_at: Optional[datetime] = None,
+    ) -> EvaluationGenerateResponse:
+        """Fetch tenant-scoped upstream records from ports/adapters and generate evaluation."""
+        normalized_tenant = tenant_id.strip()
+        normalized_app = application_id.strip()
+        if not normalized_tenant:
+            raise RankingValidationError("tenant_id must be non-empty.")
+        if not normalized_app:
+            raise RankingValidationError("application_id must be non-empty.")
+
+        tenant_policy = bundle.policy_registry.get_tenant_policy(normalized_tenant)
+        if tenant_policy is None:
+            raise RankingValidationError(
+                f"No DEV-06 TenantPolicyConfig found for tenant '{normalized_tenant}'."
+            )
+
+        match_result = bundle.semantic_match.get_match_by_application(
+            normalized_tenant, normalized_app
+        )
+        if match_result is None:
+            raise RankingValidationError(
+                f"No DEV-15 SemanticMatchResult found for application '{normalized_app}' "
+                f"under tenant '{normalized_tenant}'."
+            )
+
+        skill_gap = bundle.skill_gap.get_gap_report_by_application(
+            normalized_tenant, normalized_app
+        )
+        if skill_gap is None:
+            raise RankingValidationError(
+                f"No DEV-17 SkillGapReport found for application '{normalized_app}' "
+                f"under tenant '{normalized_tenant}'."
+            )
+
+        parsed_cv = bundle.cv_snapshot.get_cv_snapshot_by_application(
+            normalized_tenant, normalized_app
+        )
+        if parsed_cv is None:
+            raise RankingValidationError(
+                f"No DEV-09 ParsedCVSummary found for application '{normalized_app}' "
+                f"under tenant '{normalized_tenant}'."
+            )
+
+        resolved_policy_version = (
+            scoring_policy_version
+            if scoring_policy_version is not None
+            else self._engine.scoring_policy.scoring_policy_version
+        )
+
+        request = EvaluationGenerateRequest(
+            tenant_id=normalized_tenant,
+            application_id=normalized_app,
+            job_id=match_result.job_id,
+            match_result=match_result,
+            skill_gap_report=skill_gap,
+            parsed_cv=parsed_cv,
+            tenant_policy=tenant_policy,
+            scoring_policy_version=resolved_policy_version,
+            evaluation_version=evaluation_version,
+            correlation_id=correlation_id,
+        )
+        effective_llm = llm_adapter if llm_adapter is not None else bundle.llm
+        return self.evaluate_candidate(
+            request,
+            llm_adapter=effective_llm,
+            computed_at=computed_at,
+        )
+
+
 _default_ranking_service = RankingService()
+_default_evaluation_service = EvaluationService()
 
 
 def get_ranking_service() -> RankingService:
     """Return the default stateless `RankingService` instance."""
     return _default_ranking_service
+
+
+def get_evaluation_service() -> EvaluationService:
+    """Return the default stateless `EvaluationService` instance."""
+    return _default_evaluation_service

@@ -12,7 +12,7 @@
           "DEV-16 Candidate Ranking & Evaluation"
         ],
         "summary": "Generate structured multi-criteria AI candidate evaluation scorecard",
-        "description": "Internal-only endpoint (service JWT). Synthesizes a grounded, blind-compliant 6-dimension CandidateEvaluation scorecard from upstream DEV-15 SemanticMatchResult, DEV-17 SkillGapReport, DEV-09 ParsedCVSummary, and DEV-06 TenantPolicyConfig. Advisory only — never performs hiring dispositions (BR-001).",
+        "description": "Internal-only endpoint (service JWT). Synthesizes a grounded, blind-compliant 6-dimension CandidateEvaluation scorecard from upstream DEV-15 SemanticMatchResult, DEV-17 SkillGapReport, DEV-09 ParsedCVSummary, and DEV-06 TenantPolicyConfig with PII stripping, prompt-injection neutralization, evidence validation, bias policy guards, retry-once at temperature 0, and deterministic RULE_FALLBACK (SRS §12.7). Advisory only — never performs hiring dispositions (BR-001).",
         "operationId": "generateCandidateEvaluation",
         "requestBody": {
           "content": {
@@ -36,7 +36,7 @@
             }
           },
           "400": {
-            "description": "Validation, tenant/job isolation, or pillar weight error.",
+            "description": "Validation, governance, tenant/job isolation, or pillar weight error.",
             "content": {
               "application/json": {
                 "schema": {
@@ -67,16 +67,6 @@
           },
           "500": {
             "description": "Unexpected internal error (referenceId only; no stack trace).",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ApiErrorResponse"
-                }
-              }
-            }
-          },
-          "501": {
-            "description": "Phase 3 evaluation generation placeholder.",
             "content": {
               "application/json": {
                 "schema": {
@@ -153,7 +143,7 @@
             }
           },
           "400": {
-            "description": "Validation, tenant/job isolation, or pillar weight error.",
+            "description": "Validation, governance, tenant/job isolation, or pillar weight error.",
             "content": {
               "application/json": {
                 "schema": {

@@ -1,14 +1,17 @@
 """DEV-16 Candidate Ranking & Evaluation — Pipeline Orchestration Engine.
 
-Coordinates the Phase 2 deterministic ranking core (`core/ranker.py`,
-`core/reranker.py`, `core/tiers.py`, `core/tiebreak.py`) and defines the
-Phase 3 evaluation synthesis entry point.
+Coordinates both:
+- Phase 2 deterministic ranking core (`core/ranker.py`, `core/reranker.py`,
+  `core/tiers.py`, `core/tiebreak.py`).
+- Phase 3 grounded evaluation synthesis (`core/evaluator.py`, `core/sanitizer.py`,
+  `core/proficiency.py`, `core/evidence_validator.py`, `core/policy_guard.py`,
+  `prompts/evaluation_prompt.py`).
 
 ARCHITECTURAL INVARIANTS:
 - Strictly advisory: never invokes or exposes Hire/Reject dispositions (BR-001).
-- Pure & deterministic: identical inputs produce byte-for-byte identical leaderboards.
-- Config-driven: thresholds, penalty cap, reranker alpha/top-K, and tie-break order
-  come from YAML configs or injected config dataclasses, never hardcoded.
+- Pure & deterministic: identical inputs produce identical leaderboards & scorecards.
+- Config-driven: thresholds, penalty cap, reranker alpha/top-K, rubric, and tie-break
+  order come from YAML configs or injected config dataclasses, never hardcoded.
 """
 
 from __future__ import annotations
@@ -16,7 +19,12 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Mapping, Optional, Sequence
 
-from .core import CrossEncoderScorer, rank_candidates
+from .core import (
+    CrossEncoderScorer,
+    generate_candidate_evaluation,
+    rank_candidates,
+)
+from .ports.llm import EvaluationLLMPort
 from .schemas import (
     CandidateEvaluation,
     EvaluationGenerateRequest,
@@ -27,16 +35,18 @@ from .schemas import (
 )
 from .utils import (
     ConfidenceThresholdsConfig,
+    RubricConfig,
     ScoringPolicyConfig,
     TiersConfig,
     load_confidence_config,
+    load_rubric_config,
     load_scoring_policy,
     load_tiers_config,
 )
 
 
 class CandidateRankingEngine:
-    """Orchestration facade for DEV-16 deterministic ranking and evaluation pipelines."""
+    """Orchestration facade for DEV-16 deterministic ranking and grounded evaluation pipelines."""
 
     def __init__(
         self,
@@ -44,12 +54,16 @@ class CandidateRankingEngine:
         scoring_policy: Optional[ScoringPolicyConfig] = None,
         tiers_config: Optional[TiersConfig] = None,
         confidence_config: Optional[ConfidenceThresholdsConfig] = None,
+        rubric_config: Optional[RubricConfig] = None,
         scorer: Optional[CrossEncoderScorer] = None,
+        llm_adapter: Optional[EvaluationLLMPort] = None,
     ) -> None:
         self._scoring_policy = scoring_policy
         self._tiers_config = tiers_config
         self._confidence_config = confidence_config
+        self._rubric_config = rubric_config
         self._scorer = scorer
+        self._llm_adapter = llm_adapter
 
     @property
     def scoring_policy(self) -> ScoringPolicyConfig:
@@ -79,9 +93,23 @@ class CandidateRankingEngine:
         )
 
     @property
+    def rubric_config(self) -> RubricConfig:
+        """Return injected rubric config or load the cached YAML default."""
+        return (
+            self._rubric_config
+            if self._rubric_config is not None
+            else load_rubric_config()
+        )
+
+    @property
     def scorer(self) -> Optional[CrossEncoderScorer]:
         """Return the configured cross-encoder scorer override, if any."""
         return self._scorer
+
+    @property
+    def llm_adapter(self) -> Optional[EvaluationLLMPort]:
+        """Return the configured LLM adapter override, if any."""
+        return self._llm_adapter
 
     def rank_job(
         self,
@@ -121,13 +149,21 @@ class CandidateRankingEngine:
     def evaluate_candidate(
         self,
         request: EvaluationGenerateRequest,
-    ) -> CandidateEvaluation:
-        """Phase 3 placeholder for grounded multi-criteria evaluation synthesis.
+        *,
+        llm_adapter: Optional[EvaluationLLMPort] = None,
+        computed_at: Optional[datetime] = None,
+    ) -> tuple[CandidateEvaluation, bool, list[str]]:
+        """Run the Phase 3 grounded evaluation synthesis pipeline.
 
-        Scheduled for Phase 3 (sanitizer -> proficiency -> LLM -> evidence validator
-        -> policy guard -> confidence -> blind neutralization).
+        Returns `(CandidateEvaluation, fallback_used, warnings)`.
         """
-        raise NotImplementedError(
-            "DEV-16 Phase 3 grounded evaluation synthesis is not yet implemented "
-            f"(application_id={request.application_id!r})."
+        effective_llm = llm_adapter if llm_adapter is not None else self._llm_adapter
+        return generate_candidate_evaluation(
+            request,
+            llm_adapter=effective_llm,
+            scoring_policy=self.scoring_policy,
+            tiers_config=self.tiers_config,
+            confidence_config=self.confidence_config,
+            rubric_config=self.rubric_config,
+            computed_at=computed_at,
         )

@@ -2,7 +2,7 @@
 
 Exposes internal service-to-service endpoints consumed by the Express API / worker:
 - POST /internal/v1/jobs/{job_id}/rank      (LIVE Phase 2 deterministic ranking)
-- POST /ai/v1/evaluations/generate          (Phase 3 placeholder; returns HTTP 501)
+- POST /ai/v1/evaluations/generate          (LIVE Phase 3 grounded evaluation synthesis)
 
 All endpoints require a verified internal HS256 Service-to-Service Bearer JWT
 (`Depends(verify_service_jwt)`) and emit SRS §24.3 error envelopes on failure.
@@ -17,6 +17,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from .auth import ServicePrincipal, verify_service_jwt
 from .core import (
+    EvaluationGovernanceError,
     InvalidWeightsError,
     MissingSkillGapError,
     RankingIsolationError,
@@ -27,7 +28,13 @@ from .schemas import (
     RankJobRequest,
     RankJobResponse,
 )
-from .service import RankingService, RankingValidationError, get_ranking_service
+from .service import (
+    EvaluationService,
+    RankingService,
+    RankingValidationError,
+    get_evaluation_service,
+    get_ranking_service,
+)
 
 
 class ApiErrorDetail(BaseModel):
@@ -51,7 +58,7 @@ class ApiErrorResponse(BaseModel):
 _COMMON_ERROR_RESPONSES = {
     status.HTTP_400_BAD_REQUEST: {
         "model": ApiErrorResponse,
-        "description": "Validation, tenant/job isolation, or pillar weight error.",
+        "description": "Validation, governance, tenant/job isolation, or pillar weight error.",
     },
     status.HTTP_401_UNAUTHORIZED: {
         "model": ApiErrorResponse,
@@ -64,14 +71,6 @@ _COMMON_ERROR_RESPONSES = {
     status.HTTP_500_INTERNAL_SERVER_ERROR: {
         "model": ApiErrorResponse,
         "description": "Unexpected internal error (referenceId only; no stack trace).",
-    },
-}
-
-_EVALUATION_ERROR_RESPONSES = {
-    **_COMMON_ERROR_RESPONSES,
-    status.HTTP_501_NOT_IMPLEMENTED: {
-        "model": ApiErrorResponse,
-        "description": "Phase 3 evaluation generation placeholder.",
     },
 }
 
@@ -107,26 +106,50 @@ def _error_response(
     description=(
         "Internal-only endpoint (service JWT). Synthesizes a grounded, blind-compliant "
         "6-dimension CandidateEvaluation scorecard from upstream DEV-15 SemanticMatchResult, "
-        "DEV-17 SkillGapReport, DEV-09 ParsedCVSummary, and DEV-06 TenantPolicyConfig. "
-        "Advisory only — never performs hiring dispositions (BR-001)."
+        "DEV-17 SkillGapReport, DEV-09 ParsedCVSummary, and DEV-06 TenantPolicyConfig "
+        "with PII stripping, prompt-injection neutralization, evidence validation, bias "
+        "policy guards, retry-once at temperature 0, and deterministic RULE_FALLBACK "
+        "(SRS §12.7). Advisory only — never performs hiring dispositions (BR-001)."
     ),
-    responses=_EVALUATION_ERROR_RESPONSES,
+    responses=_COMMON_ERROR_RESPONSES,
 )
 async def generate_candidate_evaluation(
     payload: EvaluationGenerateRequest,
     _principal: ServicePrincipal = Depends(verify_service_jwt),
-) -> JSONResponse:
-    """Phase 3 contract stub returning HTTP 501 with SRS §24.3 error envelope."""
+    evaluation_service: EvaluationService = Depends(get_evaluation_service),
+) -> Union[EvaluationGenerateResponse, JSONResponse]:
+    """Execute the live Phase 3 grounded evaluation generation pipeline."""
     ref_id = payload.correlation_id or f"ref-{uuid4().hex[:12]}"
-    return _error_response(
-        status_code=status.HTTP_501_NOT_IMPLEMENTED,
-        code="NOT_IMPLEMENTED_PHASE_1",
-        message=(
-            "DEV-16 Phase 1 contract placeholder: evaluation generation engine "
-            "is scheduled for Phase 3."
-        ),
-        reference_id=ref_id,
-    )
+    try:
+        return evaluation_service.evaluate_candidate(request=payload)
+    except EvaluationGovernanceError as exc:
+        return _error_response(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            code="EVALUATION_GOVERNANCE_ERROR",
+            message=str(exc),
+            reference_id=ref_id,
+        )
+    except RankingIsolationError as exc:
+        return _error_response(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            code="RANKING_ISOLATION_ERROR",
+            message=str(exc),
+            reference_id=ref_id,
+        )
+    except RankingValidationError as exc:
+        return _error_response(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            code="EVALUATION_VALIDATION_ERROR",
+            message=str(exc),
+            reference_id=ref_id,
+        )
+    except Exception:
+        return _error_response(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            code="EVALUATION_INTERNAL_ERROR",
+            message="An unexpected internal error occurred while generating candidate evaluation.",
+            reference_id=ref_id,
+        )
 
 
 @router.post(
