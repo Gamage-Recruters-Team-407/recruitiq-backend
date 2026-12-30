@@ -1113,9 +1113,12 @@ class TestFastAPIContractAndOpenAPI(unittest.TestCase):
             json_body=gen_payload,
             extra_headers={"Authorization": f"Bearer {express_jwt}"},
         )
-        self.assertEqual(status_code, 501)
-        self.assertEqual(body["error"]["code"], "NOT_IMPLEMENTED_PHASE_1")
-        self.assertEqual(body["error"]["referenceId"], "corr-qa-gen-001")
+        self.assertEqual(status_code, 200)
+        self.assertFalse(body["fallback_used"])
+        self.assertEqual(body["evaluation"]["application_id"], c1042.application_id)
+        self.assertEqual(body["evaluation"]["composite_compatibility_score"], 84.6)
+        self.assertEqual(body["evaluation"]["status"], "COMPLETED")
+        self.assertEqual(len(body["evaluation"]["dimension_scores_json"]), 6)
 
         # Cross-tenant payload with valid JWT must fail FastAPI Pydantic validation with 422
         bad_gen_payload = dict(gen_payload)

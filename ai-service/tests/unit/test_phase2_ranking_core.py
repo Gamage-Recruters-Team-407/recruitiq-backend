@@ -534,20 +534,22 @@ class TestPhase2DeterministicRankingCore(unittest.TestCase):
                 else c.rank_components_json.penalty_cap_value,
             )
 
-        # Phase-3 evaluate_candidate placeholder raises NotImplementedError cleanly
+        # Phase 3 live evaluate_candidate returns grounded COMPLETED evaluation
         c1042 = self.dataset.get_scenario("c_1042")
-        with self.assertRaises(NotImplementedError):
-            engine.evaluate_candidate(
-                EvaluationGenerateRequest(
-                    tenant_id=c1042.tenant_id,
-                    application_id=c1042.application_id,
-                    job_id=c1042.job_id,
-                    match_result=c1042.semantic_match,
-                    skill_gap_report=c1042.skill_gap,
-                    parsed_cv=c1042.parsed_cv,
-                    tenant_policy=self.acme_policy,
-                )
+        ev_live, fb_live, _ = engine.evaluate_candidate(
+            EvaluationGenerateRequest(
+                tenant_id=c1042.tenant_id,
+                application_id=c1042.application_id,
+                job_id=c1042.job_id,
+                match_result=c1042.semantic_match,
+                skill_gap_report=c1042.skill_gap,
+                parsed_cv=c1042.parsed_cv,
+                tenant_policy=self.acme_policy,
             )
+        )
+        self.assertFalse(fb_live)
+        self.assertEqual(ev_live.composite_compatibility_score, Decimal("84.60"))
+        self.assertEqual(len(ev_live.dimension_scores_json), 6)
 
     def test_fixture_tie_pair_and_counterfactual_twin_fairness_invariance(self) -> None:
         # tie_pair_a ranks strictly ahead of tie_pair_b in job-bi-001

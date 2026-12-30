@@ -992,4 +992,65 @@ describe('DEV-16 Cross-Language Python <-> TypeScript <-> MongoDB/Mongoose Parit
     const hc = InternalRankJobResponseSchema.parse(liveResponses['job-hc-003']);
     expect(hc.leaderboard.blind_mode_applied).toBe(true);
   });
+
+  it('validates live Phase 3 Python EvaluationService outputs (c_1042, prompt_injection, keyword_only, blind_mode, fallback) against Zod v4 & Mongoose 9', async () => {
+    const pythonBin = resolvePythonExecutable();
+    const rawJson = execFileSync(
+      pythonBin,
+      [
+        '-c',
+        [
+          'import json',
+          'from app.modules.candidate_ranking.adapters.mock import FakeLLMAdapter, MockAdapterBundle',
+          'from app.modules.candidate_ranking.engine import CandidateRankingEngine',
+          'from app.modules.candidate_ranking.service import EvaluationService',
+          'bundle = MockAdapterBundle.from_default_fixtures()',
+          'svc = EvaluationService()',
+          'ds = bundle.dataset',
+          'out = {}',
+          'for key in ("c_1042", "prompt_injection", "keyword_only", "overlapping_dates", "blind_mode"):',
+          '    rec = ds.get_scenario(key)',
+          '    out[key] = svc.evaluate_candidate_from_adapters(rec.tenant_id, rec.application_id, bundle).model_dump(mode="json")',
+          'c1042 = ds.get_scenario("c_1042")',
+          'out["fallback_timeout"] = svc.evaluate_candidate_from_adapters(c1042.tenant_id, c1042.application_id, bundle, llm_adapter=FakeLLMAdapter(mode="timeout")).model_dump(mode="json")',
+          'print(json.dumps(out))',
+        ].join('\n'),
+      ],
+      { cwd: AI_SERVICE_DIR, encoding: 'utf-8', stdio: 'pipe' },
+    );
+
+    const results = JSON.parse(rawJson) as Record<
+      string,
+      { evaluation: Record<string, unknown>; fallback_used: boolean; warnings: string[]; processing_ms: number }
+    >;
+
+    for (const [scenarioKey, response] of Object.entries(results)) {
+      const zodRes = ZodCandidateEvaluationSchema.safeParse(response.evaluation);
+      expect(
+        zodRes.success,
+        `Live Phase 3 Zod CandidateEvaluationSchema failed for ${scenarioKey}: ${
+          zodRes.success ? '' : JSON.stringify(zodRes.error.issues)
+        }`,
+      ).toBe(true);
+
+      const mongooseDoc = new CandidateEvaluationModel(response.evaluation);
+      await expect(
+        mongooseDoc.validate(),
+        `Live Phase 3 Mongoose CandidateEvaluationModel failed for ${scenarioKey}`,
+      ).resolves.toBeUndefined();
+    }
+
+    const c1042Eval = ZodCandidateEvaluationSchema.parse(results['c_1042'].evaluation);
+    expect(c1042Eval.composite_compatibility_score).toBe(84.6);
+    expect(c1042Eval.match_tier).toBe('STRONG_FIT');
+    expect(c1042Eval.dimension_scores_json).toHaveLength(6);
+    expect(c1042Eval.prompt_hash).toHaveLength(64);
+
+    const fbEval = ZodCandidateEvaluationSchema.parse(results['fallback_timeout'].evaluation);
+    expect(results['fallback_timeout'].fallback_used).toBe(true);
+    expect(fbEval.status).toBe('FALLBACK_COMPLETED');
+    expect(fbEval.composite_compatibility_score).toBe(84.6);
+    expect(fbEval.dimension_scores_json).toHaveLength(0);
+    expect(fbEval.executive_summary).toBe('');
+  });
 });
