@@ -1,8 +1,11 @@
+
 import { Router } from "express";
 import authRoutes from "../modules/auth/auth.routes";
 import jobsRoutes, { publicJobsRouter } from "../modules/jobs/jobs.routes";
 import recruitmentRequestsRoutes from "../modules/recruitment-requests/recruitment-requests.routes";
 import usersRoutes from "../modules/users/users.routes";
+import messagingRoutes from "../modules/messaging/messaging.routes";
+import notificationsRoutes from "../modules/notifications/notifications.routes";
 import {
   companiesRouter,
   publicCompaniesRouter,
@@ -32,7 +35,11 @@ router.use("/public/companies", publicCompaniesRouter);
 // DEV-05: Super Admin Platform Administration APIs
 router.use("/admin", administrationRouter);
 
-// DEV-05: Swagger / OpenAPI Documentation (/api/docs & /api/docs/json)
+// DEV-05: Swagger / OpenAPI Documentation
 router.use("/docs", dev05SwaggerRouter);
+
+// DEV-22: Messaging & Notification Delivery
+router.use(messagingRoutes);
+router.use(notificationsRoutes);
 
 export default router;
