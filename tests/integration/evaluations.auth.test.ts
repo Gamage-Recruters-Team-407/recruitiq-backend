@@ -3,12 +3,16 @@ import fs from 'node:fs';
 import path from 'node:path';
 import jwt from 'jsonwebtoken';
 import request from 'supertest';
-import { describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it } from 'vitest';
 import app from '../../src/app';
 import { mintServiceJwt } from '../../src/modules/evaluations/evaluations.auth';
+import { evaluationsService } from '../../src/modules/evaluations/evaluations.service';
 import {
   ApiErrorResponseSchema,
   DIMENSION_KEYS,
+  InternalEvaluationResultAckSchema,
+  InternalEvaluationResultBodySchema,
+  RankedLeaderboardSchema,
   ReasonCodesResponseSchema,
 } from '../../src/modules/evaluations/evaluations.validation';
 
@@ -121,7 +125,16 @@ const VALID_INTERNAL_CALLBACK_BODY = {
     strengths_json: [{ text: 'Strong SQL and Power BI depth.', evidence_refs: ['ev-1'] }],
     risks_and_flags_json: { risks: [], verification_flags: [] },
     proficiency_inferences_json: [],
-    suggested_questions_json: [],
+    suggested_questions_json: [
+      {
+        id: 'q-c-1042-1',
+        question: 'Walk through your approach to DAX query optimization.',
+        target_skill: 'Power BI DAX',
+        rationale: 'Verify advanced DAX performance tuning depth.',
+        strong_answer_indicators: ['Discusses VertiPaq storage engine and measure optimization.'],
+        status: 'SUGGESTED',
+      },
+    ],
     evaluation_confidence: 0.92,
     confidence_band: 'HIGH',
     low_confidence_alert_flag: false,
@@ -148,6 +161,9 @@ const VALID_INTERNAL_CALLBACK_BODY = {
 };
 
 describe('DEV-16 Express Auth, RBAC, Tenant Scoping & Internal ServiceJWT Integration', () => {
+  beforeEach(() => {
+    evaluationsService.resetInMemoryState();
+  });
   it('returns 401 SRS §24.3 error envelope for missing, malformed, wrong-secret, and expired Bearer tokens on all 8 public routes', async () => {
     const wrongSecretToken = signDev04Jwt('HR_MANAGER', {}, { secret: 'wrong-jwt-secret' });
     const expiredToken = signDev04Jwt('HR_MANAGER', {}, { expiresIn: -60 });
@@ -231,31 +247,33 @@ describe('DEV-16 Express Auth, RBAC, Tenant Scoping & Internal ServiceJWT Integr
       .expect(400);
     expect(badHeaderRes.body.error.code).toBe('INVALID_TENANT_HEADER');
 
-    // Valid 24-hex MongoDB ObjectId in x-tenant-id -> passes auth + RBAC + tenant -> 501 stub
+    // Valid 24-hex MongoDB ObjectId in x-tenant-id -> passes auth + RBAC + tenant -> 200 live leaderboard
     const oidRes = await request(app)
       .get('/api/jobs/job-bi-001/rankings')
       .set('Authorization', `Bearer ${hrNoTenant}`)
       .set('x-tenant-id', MONGO_TENANT_OID)
-      .expect(501);
-    expect(oidRes.body.error.code).toBe('NOT_IMPLEMENTED');
-    expect(oidRes.body.error.message).toContain(`tenant_id=${MONGO_TENANT_OID}`);
+      .expect(200);
+    expect(RankedLeaderboardSchema.safeParse(oidRes.body).success).toBe(true);
+    expect(oidRes.body.tenant_id).toBe(MONGO_TENANT_OID);
 
-    // Valid JWT tenantId claim (without header) -> 501 stub
+    // Valid JWT tenantId claim (without header) -> 200 live leaderboard
     const jwtTenantRes = await request(app)
       .get('/api/jobs/job-bi-001/rankings')
       .set('Authorization', `Bearer ${signDev04Jwt('HR_MANAGER', { tenantId: MONGO_TENANT_OID })}`)
-      .expect(501);
-    expect(jwtTenantRes.body.error.message).toContain(`tenant_id=${MONGO_TENANT_OID}`);
+      .expect(200);
+    expect(RankedLeaderboardSchema.safeParse(jwtTenantRes.body).success).toBe(true);
+    expect(jwtTenantRes.body.tenant_id).toBe(MONGO_TENANT_OID);
 
-    // Valid JWT companyId claim (without header) -> 501 stub
+    // Valid JWT companyId claim (without header) -> 200 live leaderboard
     const jwtCompanyRes = await request(app)
       .get('/api/jobs/job-bi-001/rankings')
       .set(
         'Authorization',
         `Bearer ${signDev04Jwt('HR_MANAGER', { companyId: 'tenant-acme-001' })}`,
       )
-      .expect(501);
-    expect(jwtCompanyRes.body.error.message).toContain('tenant_id=tenant-acme-001');
+      .expect(200);
+    expect(RankedLeaderboardSchema.safeParse(jwtCompanyRes.body).success).toBe(true);
+    expect(jwtCompanyRes.body.tenant_id).toBe('tenant-acme-001');
   });
 
   it('enforces SRS §12.6 role denials across HR_MANAGER (HR), HIRING_MANAGER (HM), ADMIN (CA), INTERVIEWER (IN), and SUPER_ADMIN (SA)', async () => {
@@ -265,24 +283,45 @@ describe('DEV-16 Express Auth, RBAC, Tenant Scoping & Internal ServiceJWT Integr
     const inToken = signDev04Jwt('INTERVIEWER', { tenantId: 'tenant-acme-001' });
     const saToken = signDev04Jwt('SUPER_ADMIN', { tenantId: 'tenant-acme-001' });
 
-    // INTERVIEWER (IN): allowed on scorecard (501); denied (403) on rankings, override, history, rescore, assessment-summary, questions PATCH
+    // Seed one evaluation & stage context so authorized roles hit live 200/201/202 handlers
+    evaluationsService.getContextStore().setStageContext({
+      application_id: 'app-c-1042',
+      tenant_id: 'tenant-acme-001',
+      job_id: 'job-bi-001',
+      candidate_id: 'cand-c-1042',
+      candidate_display_name: 'Nimali Perera',
+      current_stage: 'SHORTLISTED',
+      stage_entered_at: '2026-12-29T08:00:00Z',
+      assigned_recruiter_ids: ['user-hr_manager'],
+      assigned_hiring_manager_ids: ['user-hiring_manager'],
+      assigned_interviewer_ids: ['user-interviewer'],
+      is_terminal_stage: false,
+      locked_at: null,
+    });
+    await evaluationsService.ingestInternalEvaluationResult(
+      InternalEvaluationResultBodySchema.parse(VALID_INTERNAL_CALLBACK_BODY),
+    );
+
+    const evalId = 'eval-app-c-1042-v1';
+
+    // INTERVIEWER (IN): allowed on scorecard (200); denied (403) on rankings, override, history, rescore, assessment-summary, questions PATCH
     await request(app)
-      .get('/api/evaluations/eval-c-1042-v1')
+      .get(`/api/evaluations/${evalId}`)
       .set('Authorization', `Bearer ${inToken}`)
-      .expect(501);
+      .expect(200);
     for (const denied of [
       { method: 'get' as const, path: '/api/jobs/job-bi-001/rankings' },
       {
         method: 'post' as const,
-        path: '/api/evaluations/eval-c-1042-v1/override',
+        path: `/api/evaluations/${evalId}/override`,
         body: { override_rating: 'HOLD', reason_code: 'SCREENING_CALL_CLARIFICATION' },
       },
-      { method: 'get' as const, path: '/api/evaluations/eval-c-1042-v1/history' },
+      { method: 'get' as const, path: `/api/evaluations/${evalId}/history` },
       { method: 'post' as const, path: '/api/jobs/job-bi-001/rankings/rescore', body: {} },
       { method: 'get' as const, path: '/api/applications/app-c-1042/assessment-summary' },
       {
         method: 'patch' as const,
-        path: '/api/evaluations/eval-c-1042-v1/questions/q-1',
+        path: `/api/evaluations/${evalId}/questions/q-c-1042-1`,
         body: { status: 'ADOPTED' },
       },
     ]) {
@@ -291,25 +330,26 @@ describe('DEV-16 Express Auth, RBAC, Tenant Scoping & Internal ServiceJWT Integr
       await req.expect(403);
     }
 
-    // SUPER_ADMIN (SA): allowed audit-only on scorecard & history (501); denied (403) on rankings, override, questions PATCH, rescore, assessment-summary
-    await request(app)
-      .get('/api/evaluations/eval-c-1042-v1')
+    // SUPER_ADMIN (SA): allowed audit-only on scorecard & history (200); denied (403) on rankings, override, questions PATCH, rescore, assessment-summary
+    const saScorecardRes = await request(app)
+      .get(`/api/evaluations/${evalId}`)
       .set('Authorization', `Bearer ${saToken}`)
-      .expect(501);
+      .expect(200);
+    expect(saScorecardRes.body.suggested_questions_json).toEqual([]);
     await request(app)
-      .get('/api/evaluations/eval-c-1042-v1/history')
+      .get(`/api/evaluations/${evalId}/history`)
       .set('Authorization', `Bearer ${saToken}`)
-      .expect(501);
+      .expect(200);
     for (const denied of [
       { method: 'get' as const, path: '/api/jobs/job-bi-001/rankings' },
       {
         method: 'post' as const,
-        path: '/api/evaluations/eval-c-1042-v1/override',
+        path: `/api/evaluations/${evalId}/override`,
         body: { override_rating: 'HOLD', reason_code: 'OCR_OR_PARSING_DEFECT' },
       },
       {
         method: 'patch' as const,
-        path: '/api/evaluations/eval-c-1042-v1/questions/q-1',
+        path: `/api/evaluations/${evalId}/questions/q-c-1042-1`,
         body: { status: 'DISMISSED' },
       },
       { method: 'post' as const, path: '/api/jobs/job-bi-001/rankings/rescore', body: {} },
@@ -320,7 +360,7 @@ describe('DEV-16 Express Auth, RBAC, Tenant Scoping & Internal ServiceJWT Integr
       await req.expect(403);
     }
 
-    // HIRING_MANAGER (HM) & ADMIN (CA) denied on /rescore (403); HR_MANAGER (HR) allowed (501)
+    // HIRING_MANAGER (HM) & ADMIN (CA) denied on /rescore (403); HR_MANAGER (HR) allowed (202)
     await request(app)
       .post('/api/jobs/job-bi-001/rankings/rescore')
       .set('Authorization', `Bearer ${hmToken}`)
@@ -335,20 +375,20 @@ describe('DEV-16 Express Auth, RBAC, Tenant Scoping & Internal ServiceJWT Integr
       .post('/api/jobs/job-bi-001/rankings/rescore')
       .set('Authorization', `Bearer ${hrToken}`)
       .send({ reason: 'HR authorized rescore' })
-      .expect(501);
+      .expect(202);
 
-    // ADMIN (CA) allowed on leaderboard, scorecard, override, history (501); denied on questions PATCH & assessment-summary (403)
+    // ADMIN (CA) allowed on leaderboard (200), override (201); denied on questions PATCH & assessment-summary (403)
     await request(app)
       .get('/api/jobs/job-bi-001/rankings')
       .set('Authorization', `Bearer ${caToken}`)
-      .expect(501);
+      .expect(200);
     await request(app)
-      .post('/api/evaluations/eval-c-1042-v1/override')
+      .post(`/api/evaluations/${evalId}/override`)
       .set('Authorization', `Bearer ${caToken}`)
       .send({ override_rating: 'GOOD_FIT', reason_code: 'INTERNAL_REFERRAL_CONTEXT' })
-      .expect(501);
+      .expect(201);
     await request(app)
-      .patch('/api/evaluations/eval-c-1042-v1/questions/q-1')
+      .patch(`/api/evaluations/${evalId}/questions/q-c-1042-1`)
       .set('Authorization', `Bearer ${caToken}`)
       .send({ status: 'ADOPTED' })
       .expect(403);
@@ -450,7 +490,7 @@ describe('DEV-16 Express Auth, RBAC, Tenant Scoping & Internal ServiceJWT Integr
       token_type: 'service',
     });
 
-    // 5. Python mint_service_jwt() -> Express POST /internal/v1/evaluations/result accepts it (400 on empty body, 501 on valid body)
+    // 5. Python mint_service_jwt() -> Express POST /internal/v1/evaluations/result accepts it (400 on empty body, 201 on valid body)
     const pyMintedJwt = execFileSync(
       pythonBin,
       ['-c', 'from app.modules.candidate_ranking.auth import mint_service_jwt; print(mint_service_jwt())'],
@@ -467,8 +507,10 @@ describe('DEV-16 Express Auth, RBAC, Tenant Scoping & Internal ServiceJWT Integr
       .post('/internal/v1/evaluations/result')
       .set('Authorization', `Bearer ${pyMintedJwt}`)
       .send(VALID_INTERNAL_CALLBACK_BODY)
-      .expect(501);
-    expect(validCallbackRes.body.error.code).toBe('NOT_IMPLEMENTED');
-    expect(validCallbackRes.body.error.message).toContain('service_sub=recruitiq-ai-service');
+      .expect(201);
+    expect(InternalEvaluationResultAckSchema.safeParse(validCallbackRes.body).success).toBe(true);
+    expect(validCallbackRes.body.accepted).toBe(true);
+    expect(validCallbackRes.body.deduplicated).toBe(false);
+    expect(validCallbackRes.body.evaluation_id).toBe('eval-app-c-1042-v1');
   });
 });

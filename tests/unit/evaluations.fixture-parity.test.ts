@@ -7,6 +7,7 @@ import request from 'supertest';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import app from '../../src/app';
 import { mintServiceJwt } from '../../src/modules/evaluations/evaluations.auth';
+import { evaluationsService } from '../../src/modules/evaluations/evaluations.service';
 import {
   canPerformEvaluationAction,
   deriveRoleCapabilities,
@@ -29,6 +30,7 @@ import {
   EVIDENCE_STATUSES,
   GAP_SEVERITY_TIERS,
   GAP_STATUSES,
+  InternalEvaluationResultAckSchema,
   InternalRankedLeaderboardSchema,
   InternalRankJobResponseSchema,
   MATCH_STATUSES,
@@ -301,9 +303,9 @@ describe('DEV-16 Cross-Language Python <-> TypeScript <-> MongoDB/Mongoose Parit
   });
 
   it('enforces Mongoose 9 compound indexes and BR-016 / SRS §12.7 immutability rules', () => {
-    // 6 indexes on candidate_evaluations
+    // 7 indexes on candidate_evaluations (6 Phase-1 + Phase-5 job/version desc index)
     const evalIndexes = MongooseCandidateEvaluationSchema.indexes();
-    expect(evalIndexes).toHaveLength(6);
+    expect(evalIndexes).toHaveLength(7);
     const evalIndexSpecs = evalIndexes.map(([spec, opts]) => ({
       spec,
       unique: Boolean(opts.unique),
@@ -313,6 +315,7 @@ describe('DEV-16 Cross-Language Python <-> TypeScript <-> MongoDB/Mongoose Parit
         { spec: { evaluation_id: 1 }, unique: true },
         { spec: { idempotency_key: 1 }, unique: true },
         { spec: { tenant_id: 1, application_id: 1, evaluation_version: -1 }, unique: true },
+        { spec: { tenant_id: 1, job_id: 1, evaluation_version: -1 }, unique: false },
         { spec: { tenant_id: 1, status: 1 }, unique: false },
         {
           spec: { tenant_id: 1, match_tier: 1, composite_compatibility_score: -1 },
@@ -654,17 +657,62 @@ describe('DEV-16 Cross-Language Python <-> TypeScript <-> MongoDB/Mongoose Parit
     expect(ApiErrorResponseSchema.safeParse(humanRes.body).success).toBe(true);
     expect(humanRes.body.error.code).toBe('INVALID_SERVICE_TOKEN');
 
-    // Valid Python-minted ServiceJWT passes Express auth + Zod validation -> 501 Phase-1 stub
+    // Valid Python-minted ServiceJWT passes Express auth + Zod validation -> 201 live ingestion
+    evaluationsService.resetInMemoryState();
     const okRes = await request(app)
       .post('/internal/v1/evaluations/result')
       .set('Authorization', `Bearer ${pythonToNodeToken}`)
       .send(validCallbackPayload)
-      .expect(501);
-    expect(ApiErrorResponseSchema.safeParse(okRes.body).success).toBe(true);
-    expect(okRes.body.error.code).toBe('NOT_IMPLEMENTED');
+      .expect(201);
+    const ackParsed = InternalEvaluationResultAckSchema.safeParse(okRes.body);
+    expect(ackParsed.success).toBe(true);
+    expect(okRes.body.accepted).toBe(true);
+    expect(okRes.body.deduplicated).toBe(false);
+    expect(okRes.body.evaluation_id).toBe(c1042.reference_evaluation.evaluation_id);
   });
 
   it('enforces DEV-04 JWT auth, SRS §12.6 RBAC matrix, tenant context, and route mounting across Express endpoints', async () => {
+    evaluationsService.resetInMemoryState();
+    const c1042 = fixtures.candidates.find((c) => c.application_id === 'app-c-1042')!;
+    const evalId = String(c1042.reference_evaluation.evaluation_id);
+    const firstQuestionId = String(
+      (
+        c1042.reference_evaluation.suggested_questions_json as Array<{ id: string }>
+      )[0].id,
+    );
+
+    const parsedEval = ZodCandidateEvaluationSchema.parse(c1042.reference_evaluation);
+    const parsedStage = ApplicationStageContextSchema.parse({
+      ...c1042.stage_context,
+      assigned_recruiter_ids: ['user-hr_manager'],
+      assigned_hiring_manager_ids: ['user-hiring_manager'],
+      assigned_interviewer_ids: ['user-interviewer'],
+    });
+    const parsedPolicy = TenantPolicyConfigSchema.parse({
+      ...fixtures.tenant_policies['tenant-acme-001'],
+      hiring_manager_override_allowed: true,
+    });
+    evaluationsService.getContextStore().setTenantPolicy(parsedPolicy);
+    evaluationsService.getContextStore().setStageContext(parsedStage);
+    evaluationsService
+      .getContextStore()
+      .setSemanticMatch(SemanticMatchResultSchema.parse(c1042.semantic_match));
+    evaluationsService
+      .getContextStore()
+      .setSkillGapReport(SkillGapReportSchema.parse(c1042.skill_gap));
+    if (c1042.panel_scorecard) {
+      evaluationsService
+        .getContextStore()
+        .setPanelScorecard(PanelScorecardSummarySchema.parse(c1042.panel_scorecard));
+    }
+    await evaluationsService.ingestInternalEvaluationResult({
+      correlation_id: 'corr-parity-seed-001',
+      job_id: 'job-bi-001',
+      trigger: 'INITIAL_EVALUATION',
+      evaluation: parsedEval,
+      produced_at: '2026-12-29T10:30:00Z',
+    });
+
     const dev04Secret = process.env.JWT_SECRET || 'recruitiq-dev-access-secret';
     const signUserToken = (role: string, extra: Record<string, unknown> = {}) =>
       jwt.sign(
@@ -771,59 +819,61 @@ describe('DEV-16 Cross-Language Python <-> TypeScript <-> MongoDB/Mongoose Parit
       .expect(400);
     expect(badTenantHeaderRes.body.error.code).toBe('INVALID_TENANT_HEADER');
 
-    // Valid x-tenant-id header -> passes auth + RBAC + tenant + Zod -> 501 stub
-    await request(app)
+    // Valid x-tenant-id header -> passes auth + RBAC + tenant + Zod -> 200 live leaderboard
+    const headerRankRes = await request(app)
       .get('/api/jobs/job-bi-001/rankings?lowConfidenceOnly=false&page=1&pageSize=25')
       .set('Authorization', `Bearer ${hrTokenNoTenant}`)
       .set('x-tenant-id', 'tenant-acme-001')
-      .expect(501);
+      .expect(200);
+    expect(RankedLeaderboardSchema.safeParse(headerRankRes.body).success).toBe(true);
 
-    // Valid tenantId JWT claim (no x-tenant-id header) -> 501 stub
-    await request(app)
+    // Valid tenantId JWT claim (no x-tenant-id header) -> 200 live leaderboard
+    const jwtRankRes = await request(app)
       .get('/api/jobs/job-bi-001/rankings')
       .set('Authorization', `Bearer ${signUserToken('HR_MANAGER', { tenantId: 'tenant-acme-001' })}`)
-      .expect(501);
+      .expect(200);
+    expect(RankedLeaderboardSchema.safeParse(jwtRankRes.body).success).toBe(true);
 
     // 3. Role matrix enforcement across key endpoints
     const tenantHeaders = { 'x-tenant-id': 'tenant-acme-001' };
 
-    // INTERVIEWER: scorecard 501, leaderboard 403, history 403, override 403, rescore 403
+    // INTERVIEWER: scorecard 200, leaderboard 403, history 403
     const intTok = signUserToken('INTERVIEWER');
     await request(app)
-      .get('/api/evaluations/eval-c-1042-v1')
+      .get(`/api/evaluations/${evalId}`)
       .set('Authorization', `Bearer ${intTok}`)
       .set(tenantHeaders)
-      .expect(501);
+      .expect(200);
     await request(app)
       .get('/api/jobs/job-bi-001/rankings')
       .set('Authorization', `Bearer ${intTok}`)
       .set(tenantHeaders)
       .expect(403);
     await request(app)
-      .get('/api/evaluations/eval-c-1042-v1/history')
+      .get(`/api/evaluations/${evalId}/history`)
       .set('Authorization', `Bearer ${intTok}`)
       .set(tenantHeaders)
       .expect(403);
 
-    // HIRING_MANAGER: override 501, questions PATCH 501, assessment-summary 501, rescore 403
+    // HIRING_MANAGER: override 201, questions PATCH 200, assessment-summary 200, rescore 403
     const hmTok = signUserToken('HIRING_MANAGER');
     await request(app)
-      .post('/api/evaluations/eval-c-1042-v1/override')
+      .post(`/api/evaluations/${evalId}/override`)
       .set('Authorization', `Bearer ${hmTok}`)
       .set(tenantHeaders)
       .send({ override_rating: 'STRONG_FIT', reason_code: 'DOMAIN_NUANCE_MISSED_BY_AI' })
-      .expect(501);
+      .expect(201);
     await request(app)
-      .patch('/api/evaluations/eval-c-1042-v1/questions/q-1')
+      .patch(`/api/evaluations/${evalId}/questions/${firstQuestionId}`)
       .set('Authorization', `Bearer ${hmTok}`)
       .set(tenantHeaders)
       .send({ status: 'ADOPTED' })
-      .expect(501);
+      .expect(200);
     await request(app)
       .get('/api/applications/app-c-1042/assessment-summary')
       .set('Authorization', `Bearer ${hmTok}`)
       .set(tenantHeaders)
-      .expect(501);
+      .expect(200);
     await request(app)
       .post('/api/jobs/job-bi-001/rankings/rescore')
       .set('Authorization', `Bearer ${hmTok}`)
@@ -831,45 +881,45 @@ describe('DEV-16 Cross-Language Python <-> TypeScript <-> MongoDB/Mongoose Parit
       .send({ reason: 'Weight tweak' })
       .expect(403);
 
-    // ADMIN (COMPANY_ADMIN): override 501, questions PATCH 403, assessment-summary 403, rescore 403
+    // ADMIN (COMPANY_ADMIN): override 201, questions PATCH 403
     const adminTok = signUserToken('ADMIN');
     await request(app)
-      .post('/api/evaluations/eval-c-1042-v1/override')
+      .post(`/api/evaluations/${evalId}/override`)
       .set('Authorization', `Bearer ${adminTok}`)
       .set(tenantHeaders)
       .send({ override_rating: 'GOOD_FIT', reason_code: 'SCREENING_CALL_CLARIFICATION' })
-      .expect(501);
+      .expect(201);
     await request(app)
-      .patch('/api/evaluations/eval-c-1042-v1/questions/q-1')
+      .patch(`/api/evaluations/${evalId}/questions/${firstQuestionId}`)
       .set('Authorization', `Bearer ${adminTok}`)
       .set(tenantHeaders)
       .send({ status: 'ADOPTED' })
       .expect(403);
 
-    // SUPER_ADMIN: scorecard & history 501 (audit-only); override, questions, leaderboard, rescore 403
+    // SUPER_ADMIN: scorecard & history 200 (audit-only); override 403
     const saTok = signUserToken('SUPER_ADMIN');
     await request(app)
-      .get('/api/evaluations/eval-c-1042-v1/history')
+      .get(`/api/evaluations/${evalId}/history`)
       .set('Authorization', `Bearer ${saTok}`)
       .set(tenantHeaders)
-      .expect(501);
+      .expect(200);
     await request(app)
-      .post('/api/evaluations/eval-c-1042-v1/override')
+      .post(`/api/evaluations/${evalId}/override`)
       .set('Authorization', `Bearer ${saTok}`)
       .set(tenantHeaders)
       .send({ override_rating: 'HOLD', reason_code: 'OCR_OR_PARSING_DEFECT' })
       .expect(403);
 
-    // HR_MANAGER (RECRUITER): rescore 501 + Zod 400 validation enforcement
+    // HR_MANAGER (RECRUITER): rescore 202 + Zod 400 validation enforcement
     await request(app)
       .post('/api/jobs/job-bi-001/rankings/rescore')
       .set('Authorization', `Bearer ${hrTokenNoTenant}`)
       .set(tenantHeaders)
       .send({ reason: 'Updated requisition weights' })
-      .expect(501);
+      .expect(202);
 
     const badOverrideRes = await request(app)
-      .post('/api/evaluations/eval-c-1042-v1/override')
+      .post(`/api/evaluations/${evalId}/override`)
       .set('Authorization', `Bearer ${hrTokenNoTenant}`)
       .set(tenantHeaders)
       .send({ override_rating: 'HOLD', reason_code: 'OTHER_DOCUMENTED_RATIONALE' })
@@ -877,7 +927,7 @@ describe('DEV-16 Cross-Language Python <-> TypeScript <-> MongoDB/Mongoose Parit
     expect(badOverrideRes.body.error.code).toBe('VALIDATION_ERROR');
 
     const badQuestionRes = await request(app)
-      .patch('/api/evaluations/eval-c-1042-v1/questions/q-1')
+      .patch(`/api/evaluations/${evalId}/questions/${firstQuestionId}`)
       .set('Authorization', `Bearer ${hrTokenNoTenant}`)
       .set(tenantHeaders)
       .send({ status: 'EDITED' })
