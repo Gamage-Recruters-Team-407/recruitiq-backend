@@ -1,4 +1,4 @@
-"""Phase 3 Grounded Candidate Evaluation Orchestrator (SRS §12, §12.7, BR-011/017/025).
+"""Phase 3 & 4 Grounded Candidate Evaluation Orchestrator (SRS §12, FR-EVL-001…006).
 
 Executes the end-to-end evaluation synthesis pipeline:
 1. DEV-06 governance & tenant/entity isolation checks (`kill_switch_active` -> immediate
@@ -8,7 +8,9 @@ Executes the end-to-end evaluation synthesis pipeline:
    (`infer_skill_proficiencies`, `detect_verification_flags`).
 4. Versioned, SHA-256 hashed evaluation prompt construction (`build_evaluation_prompt`).
 5. Structured LLM generation -> evidence grounding validator (`validate_evidence_grounding`)
-   -> bias/PII/structural policy guard (`enforce_policy_guard`) -> rule-based invariant merge.
+   -> weighted Phase 4 confidence scoring (`compute_evaluation_confidence`, never altering
+   composite score or tier!) -> rule-based invariant merge -> blind anonymization
+   (`apply_blind_anonymization`) -> bias/PII/structural policy guard (`enforce_policy_guard`).
 6. Automatic retry-once at `temperature=0.0` on `EvaluationLLMError` or `policy_guard.requires_retry`.
 7. Deterministic degradation to `FALLBACK_COMPLETED` (`build_fallback_evaluation`) if retry fails.
 """
@@ -26,14 +28,17 @@ from ..schemas import (
     ComparativeDeltaAttributes,
     ConfidenceBand,
     EvaluationGenerateRequest,
+    EvaluationLowConfidenceEvent,
     EvaluationStatus,
     EvidenceStatus,
     GapSeverityTier,
     GapStatus,
+    ParsedCVSummary,
     ProficiencyInference,
     RankComponents,
     RiskItem,
     RisksAndFlags,
+    TenantPolicyConfig,
     VerificationFlag,
 )
 from ..utils import (
@@ -47,6 +52,11 @@ from ..utils import (
     load_tiers_config,
     quantize_4dp,
 )
+from .blind import BlindTextRecord, apply_blind_anonymization
+from .confidence import (
+    build_low_confidence_event,
+    compute_evaluation_confidence,
+)
 from .evidence_validator import validate_evidence_grounding
 from .policy_guard import enforce_policy_guard
 from .proficiency import detect_verification_flags, infer_skill_proficiencies
@@ -56,7 +66,7 @@ from .sanitizer import (
     sanitize_cv_summary,
     sanitize_evidence_items,
 )
-from .tiers import classify_confidence_band, classify_match_tier
+from .tiers import classify_match_tier
 
 _ONE_4DP = Decimal("1.0000")
 _ZERO_2DP = Decimal("0.00")
@@ -96,6 +106,23 @@ def _canonical_idempotency_key(request: EvaluationGenerateRequest) -> str:
         f"{request.application_id}:{match.cv_snapshot_id}:"
         f"{match.requirement_version}:{request.scoring_policy_version}"
     )
+
+
+def _confidence_input_cv(
+    original_cv: ParsedCVSummary,
+    sanitized_cv: Optional[ParsedCVSummary] = None,
+) -> ParsedCVSummary:
+    """Build a blind-safe CV view for confidence scoring (invariant to name/institution length)."""
+    if sanitized_cv is None:
+        return original_cv
+    if sanitized_cv.raw_text_sections:
+        sanitized_word_count = sum(
+            len(text.split())
+            for text in sanitized_cv.raw_text_sections.values()
+            if text
+        )
+        return sanitized_cv.model_copy(update={"word_count": sanitized_word_count})
+    return sanitized_cv
 
 
 def _merge_proficiency_inferences(
@@ -195,6 +222,44 @@ def _merge_verification_flags(
     return merged
 
 
+def extract_blind_text_record(
+    evaluation: CandidateEvaluation,
+    tenant_policy: TenantPolicyConfig,
+    *,
+    original_cv: Optional[ParsedCVSummary] = None,
+    use_spacy: Optional[bool] = None,
+) -> BlindTextRecord:
+    """Extract a clean anonymized `BlindTextRecord` artifact decoupled from PII fields."""
+    blind_res = apply_blind_anonymization(
+        evaluation,
+        tenant_policy,
+        original_cv=original_cv,
+        candidate_label_override=evaluation.candidate_label
+        if not tenant_policy.blind_mode_enabled
+        else None,
+        use_spacy=use_spacy,
+    )
+    return blind_res.blind_text_record
+
+
+def maybe_build_low_confidence_event(
+    evaluation: CandidateEvaluation,
+    job_id: str,
+    tenant_policy: TenantPolicyConfig,
+    *,
+    correlation_id: Optional[str] = None,
+    occurred_at: Optional[datetime] = None,
+) -> Optional[EvaluationLowConfidenceEvent]:
+    """Build a zero-PII `EvaluationLowConfidenceEvent` if `low_confidence_alert_flag` is set."""
+    return build_low_confidence_event(
+        evaluation,
+        job_id=job_id,
+        alert_threshold=tenant_policy.confidence_alert_threshold,
+        correlation_id=correlation_id,
+        occurred_at=occurred_at,
+    )
+
+
 def build_fallback_evaluation(
     request: EvaluationGenerateRequest,
     *,
@@ -207,6 +272,8 @@ def build_fallback_evaluation(
     confidence_config: Optional[ConfidenceThresholdsConfig] = None,
     computed_at: Optional[datetime] = None,
     injection_detected: bool = False,
+    sanitized_cv: Optional[ParsedCVSummary] = None,
+    ungrounded_claim_count: int = 0,
 ) -> CandidateEvaluation:
     """Build deterministic SRS §12.7 / BR-017 `FALLBACK_COMPLETED` CandidateEvaluation."""
     policy = scoring_policy if scoring_policy is not None else load_scoring_policy()
@@ -220,9 +287,16 @@ def build_fallback_evaluation(
     gap = request.skill_gap_report
     tenant_policy = request.tenant_policy
 
+    # Phase 4 weighted confidence (never alters composite_compatibility_score or match_tier).
+    conf_breakdown = compute_evaluation_confidence(
+        _confidence_input_cv(request.parsed_cv, sanitized_cv),
+        match,
+        tenant_policy,
+        confidence_config=conf_cfg,
+        fallback_used=True,
+        ungrounded_claim_count=ungrounded_claim_count,
+    )
     match_tier = classify_match_tier(match.composite_score, tiers_cfg)
-    conf_band = classify_confidence_band(match.confidence_score, conf_cfg)
-    low_conf_flag = match.confidence_score < tenant_policy.confidence_alert_threshold
 
     mandatory_ratio = (
         quantize_4dp(
@@ -272,19 +346,19 @@ def build_fallback_evaluation(
         else policy.reranker.model_name
     )
 
-    confidence_reasons = [
-        _sanitize_fallback_reason(
-            f"Degraded to deterministic RULE_FALLBACK: {safe_reason}.",
-            max_length=_MAX_CONFIDENCE_REASON_CHARS,
+    fallback_reason_entry = _sanitize_fallback_reason(
+        f"Degraded to deterministic RULE_FALLBACK: {safe_reason}.",
+        max_length=_MAX_CONFIDENCE_REASON_CHARS,
+    )
+    confidence_reasons = [fallback_reason_entry]
+    for reason in conf_breakdown.confidence_reasons:
+        bounded = _sanitize_fallback_reason(
+            reason, max_length=_MAX_CONFIDENCE_REASON_CHARS
         )
-    ]
-    if low_conf_flag:
-        confidence_reasons.append(
-            f"Source confidence ({match.confidence_score}) below tenant alert threshold "
-            f"({tenant_policy.confidence_alert_threshold})."
-        )
+        if bounded not in confidence_reasons:
+            confidence_reasons.append(bounded)
 
-    return CandidateEvaluation(
+    fallback_eval = CandidateEvaluation(
         evaluation_id=f"eval-{request.application_id}-v{request.evaluation_version}",
         tenant_id=request.tenant_id,
         application_id=request.application_id,
@@ -326,9 +400,9 @@ def build_fallback_evaluation(
         ),
         proficiency_inferences_json=list(rule_proficiencies),
         suggested_questions_json=[],
-        evaluation_confidence=match.confidence_score,
-        confidence_band=conf_band,
-        low_confidence_alert_flag=low_conf_flag,
+        evaluation_confidence=conf_breakdown.evaluation_confidence,
+        confidence_band=conf_breakdown.confidence_band,
+        low_confidence_alert_flag=conf_breakdown.low_confidence_alert_flag,
         confidence_reasons=confidence_reasons,
         comparative_delta_attributes=ComparativeDeltaAttributes(
             mandatory_coverage_pct=gap.mandatory_coverage_pct,
@@ -349,6 +423,17 @@ def build_fallback_evaluation(
         locked_at=None,
         created_at=timestamp,
     )
+
+    if blind_applied:
+        blind_res = apply_blind_anonymization(
+            fallback_eval,
+            tenant_policy,
+            original_cv=request.parsed_cv,
+            candidate_label_override=candidate_label,
+        )
+        return blind_res.evaluation
+
+    return fallback_eval
 
 
 def _validate_request_governance(request: EvaluationGenerateRequest) -> bool:
@@ -394,7 +479,7 @@ def generate_candidate_evaluation(
     rubric_config: Optional[RubricConfig] = None,
     computed_at: Optional[datetime] = None,
 ) -> tuple[CandidateEvaluation, bool, list[str]]:
-    """Run the full Phase 3 grounded evaluation pipeline.
+    """Run the full Phase 3 + Phase 4 grounded evaluation pipeline.
 
     Returns `(CandidateEvaluation, fallback_used, warnings)`.
     """
@@ -472,6 +557,7 @@ def generate_candidate_evaluation(
             confidence_config=conf_cfg,
             computed_at=timestamp,
             injection_detected=injection_detected,
+            sanitized_cv=sanitized_cv_res.sanitized_cv,
         )
         return fallback_eval, True, warnings
 
@@ -482,6 +568,7 @@ def generate_candidate_evaluation(
         from ..adapters.llm.factory import resolve_llm_adapter
 
         active_llm = resolve_llm_adapter(tenant_policy=request.tenant_policy)
+
     sanitized_request = request.model_copy(
         update={
             "parsed_cv": sanitized_cv_res.sanitized_cv,
@@ -495,6 +582,7 @@ def generate_candidate_evaluation(
     attempt_temperatures = [0.2] + [0.0] * max_retries
 
     last_failure_reason = "Structured LLM generation failed"
+    last_ungrounded_count = 0
     for attempt_idx, temperature in enumerate(attempt_temperatures):
         try:
             raw_eval = active_llm.generate_evaluation(
@@ -519,6 +607,7 @@ def generate_candidate_evaluation(
             sanitized_match,
             sanitized_cv_res.sanitized_cv,
         )
+        last_ungrounded_count = grounding_res.ungrounded_claim_count
         attempt_warnings = list(grounding_res.warnings)
 
         # 6b. Merge deterministic rule-based proficiency invariants & neutral verification flags.
@@ -532,19 +621,22 @@ def generate_candidate_evaluation(
             injection_detected=injection_detected,
         )
 
-        # 6c. Enforce canonical reproducibility metadata, exact DEV-15 score/tier, & blind label.
+        # 6c. Phase 4 weighted confidence scoring (never alters composite_compatibility_score or tier).
+        conf_breakdown = compute_evaluation_confidence(
+            _confidence_input_cv(request.parsed_cv, sanitized_cv_res.sanitized_cv),
+            request.match_result,
+            request.tenant_policy,
+            confidence_config=conf_cfg,
+            fallback_used=False,
+            ungrounded_claim_count=grounding_res.ungrounded_claim_count,
+        )
+
+        # 6d. Enforce canonical reproducibility metadata, exact DEV-15 score/tier, & blind label.
         blind_applied = bool(request.tenant_policy.blind_mode_enabled)
         candidate_label = _canonical_candidate_label(
             request.application_id, blind_applied
         )
         match_tier = classify_match_tier(request.match_result.composite_score, tiers_cfg)
-        conf_band = classify_confidence_band(
-            request.match_result.confidence_score, conf_cfg
-        )
-        low_conf_flag = (
-            request.match_result.confidence_score
-            < request.tenant_policy.confidence_alert_threshold
-        )
 
         enriched_eval = grounding_res.evaluation.model_copy(
             update={
@@ -564,9 +656,10 @@ def generate_candidate_evaluation(
                     verification_flags=merged_flags,
                 ),
                 "proficiency_inferences_json": merged_proficiencies,
-                "evaluation_confidence": request.match_result.confidence_score,
-                "confidence_band": conf_band,
-                "low_confidence_alert_flag": low_conf_flag,
+                "evaluation_confidence": conf_breakdown.evaluation_confidence,
+                "confidence_band": conf_breakdown.confidence_band,
+                "low_confidence_alert_flag": conf_breakdown.low_confidence_alert_flag,
+                "confidence_reasons": list(conf_breakdown.confidence_reasons),
                 "blind_mode_applied": blind_applied,
                 "blind_policy_version": (
                     request.tenant_policy.blind_policy_version
@@ -581,7 +674,21 @@ def generate_candidate_evaluation(
             deep=True,
         )
 
-        # 6d. Post-generation bias, PII, blind-mode, and structural policy guard against ORIGINAL CV.
+        # 6e. Phase 4 blind anonymization pass (pronoun neutralization, academic masking, 0-leak check).
+        if blind_applied:
+            blind_res = apply_blind_anonymization(
+                enriched_eval,
+                request.tenant_policy,
+                original_cv=request.parsed_cv,
+                candidate_label_override=candidate_label,
+            )
+            enriched_eval = blind_res.evaluation
+            if not blind_res.pii_leak_check_passed:
+                attempt_warnings.append(
+                    f"Blind anonymization detected {len(blind_res.remaining_leaks)} residual leak(s)."
+                )
+
+        # 6f. Post-generation bias, PII, blind-mode, and structural policy guard against ORIGINAL CV.
         guard_res = enforce_policy_guard(
             enriched_eval,
             request.tenant_policy,
@@ -617,5 +724,7 @@ def generate_candidate_evaluation(
         confidence_config=conf_cfg,
         computed_at=timestamp,
         injection_detected=injection_detected,
+        sanitized_cv=sanitized_cv_res.sanitized_cv,
+        ungrounded_claim_count=last_ungrounded_count,
     )
     return fallback_eval, True, warnings

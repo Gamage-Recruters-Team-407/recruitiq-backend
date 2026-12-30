@@ -13,13 +13,21 @@ import time
 from typing import Optional
 
 from .adapters.mock.registry import MockAdapterBundle
+from .core import (
+    BlindTextRecord,
+    extract_blind_text_record,
+    maybe_build_low_confidence_event,
+)
 from .engine import CandidateRankingEngine
 from .ports.llm import EvaluationLLMPort
 from .schemas import (
     EvaluationGenerateRequest,
     EvaluationGenerateResponse,
+    EvaluationLowConfidenceEvent,
+    ParsedCVSummary,
     RankJobRequest,
     RankJobResponse,
+    TenantPolicyConfig,
 )
 
 
@@ -154,7 +162,7 @@ class RankingService:
 
 
 class EvaluationService:
-    """Service layer exposing Phase 3 grounded evaluation generation for DEV-16."""
+    """Service layer exposing Phase 3 & 4 grounded evaluation generation for DEV-16."""
 
     def __init__(
         self,
@@ -269,6 +277,40 @@ class EvaluationService:
             request,
             llm_adapter=effective_llm,
             computed_at=computed_at,
+        )
+
+    @staticmethod
+    def build_low_confidence_event(
+        response: EvaluationGenerateResponse,
+        job_id: str,
+        tenant_policy: TenantPolicyConfig,
+        *,
+        correlation_id: Optional[str] = None,
+        occurred_at: Optional[datetime] = None,
+    ) -> Optional[EvaluationLowConfidenceEvent]:
+        """Build a zero-PII `EvaluationLowConfidenceEvent` when alert flag is active (FR-EVL-005)."""
+        return maybe_build_low_confidence_event(
+            response.evaluation,
+            job_id=job_id,
+            tenant_policy=tenant_policy,
+            correlation_id=correlation_id,
+            occurred_at=occurred_at,
+        )
+
+    @staticmethod
+    def extract_blind_text_artifact(
+        response: EvaluationGenerateResponse,
+        tenant_policy: TenantPolicyConfig,
+        *,
+        original_cv: Optional[ParsedCVSummary] = None,
+        use_spacy: Optional[bool] = None,
+    ) -> BlindTextRecord:
+        """Extract a separate anonymized `BlindTextRecord` artifact decoupled from PII (FR-EVL-006)."""
+        return extract_blind_text_record(
+            response.evaluation,
+            tenant_policy,
+            original_cv=original_cv,
+            use_spacy=use_spacy,
         )
 
 

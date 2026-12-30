@@ -1,9 +1,25 @@
 """DEV-16 Candidate Ranking & Evaluation — Deterministic Core Public API."""
 
+from .blind import (
+    BlindAnonymizationResult,
+    BlindTextRecord,
+    apply_blind_anonymization,
+    mask_academic_text,
+    neutralize_pronouns,
+    redact_entities_with_spacy,
+    verify_no_pii_leaks,
+)
+from .confidence import (
+    ConfidenceBreakdown,
+    build_low_confidence_event,
+    compute_evaluation_confidence,
+)
 from .evaluator import (
     EvaluationGovernanceError,
     build_fallback_evaluation,
+    extract_blind_text_record,
     generate_candidate_evaluation,
+    maybe_build_low_confidence_event,
 )
 from .evidence_validator import (
     EvidenceValidationResult,
@@ -54,7 +70,7 @@ from .tiebreak import (
 from .tiers import classify_confidence_band, classify_match_tier
 
 __all__ = [
-    # Tiers & confidence
+    # Tiers & confidence bands
     "classify_match_tier",
     "classify_confidence_band",
     # Tie-breaking
@@ -96,8 +112,22 @@ __all__ = [
     # Phase 3: Bias/PII/structural policy guard
     "PolicyGuardResult",
     "enforce_policy_guard",
-    # Phase 3: Evaluation orchestrator & fallback
+    # Phase 4: Confidence & low-confidence escalation
+    "ConfidenceBreakdown",
+    "compute_evaluation_confidence",
+    "build_low_confidence_event",
+    # Phase 4: Blind screening anonymization & PII leak verification
+    "BlindTextRecord",
+    "BlindAnonymizationResult",
+    "neutralize_pronouns",
+    "mask_academic_text",
+    "redact_entities_with_spacy",
+    "verify_no_pii_leaks",
+    "apply_blind_anonymization",
+    # Phase 3 & 4: Evaluation orchestrator & helpers
     "EvaluationGovernanceError",
     "build_fallback_evaluation",
     "generate_candidate_evaluation",
+    "extract_blind_text_record",
+    "maybe_build_low_confidence_event",
 ]
