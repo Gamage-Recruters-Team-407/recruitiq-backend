@@ -44,6 +44,8 @@ import type {
   GetReasonCodesRequestSchema,
   InternalEvaluationResultAckSchema,
   InternalEvaluationResultBodySchema,
+  InternalRankJobResponseSchema,
+  InternalRankedLeaderboardSchema,
   JobRankingsParamsSchema,
   JobRankingsQuerySchema,
   LeaderboardAppliedFiltersSchema,
@@ -185,6 +187,8 @@ export type RankedCandidate = z.infer<typeof RankedCandidateSchema>;
 export type LeaderboardPagination = z.infer<typeof LeaderboardPaginationSchema>;
 export type LeaderboardAppliedFilters = z.infer<typeof LeaderboardAppliedFiltersSchema>;
 export type RankedLeaderboard = z.infer<typeof RankedLeaderboardSchema>;
+export type InternalRankedLeaderboard = z.infer<typeof InternalRankedLeaderboardSchema>;
+export type InternalRankJobResponse = z.infer<typeof InternalRankJobResponseSchema>;
 export type EvaluationVersionSummary = z.infer<typeof EvaluationVersionSummarySchema>;
 export type EvaluationHistoryResponse = z.infer<typeof EvaluationHistoryResponseSchema>;
 export type AssessmentSemanticMatchBlock = z.infer<typeof AssessmentSemanticMatchBlockSchema>;
