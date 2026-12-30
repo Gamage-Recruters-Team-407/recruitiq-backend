@@ -1,5 +1,8 @@
 import { Router } from "express";
+import authRoutes from "../modules/auth/auth.routes";
+import jobsRoutes, { publicJobsRouter } from "../modules/jobs/jobs.routes";
 import recruitmentRequestsRoutes from "../modules/recruitment-requests/recruitment-requests.routes";
+import usersRoutes from "../modules/users/users.routes";
 import {
   companiesRouter,
   publicCompaniesRouter,
@@ -13,7 +16,13 @@ router.get("/health", (_req, res) => {
   res.json({ status: "ok", service: "recruitiq-backend" });
 });
 
-// DEV-11: Recruitment Requests APIs
+// DEV-04: Auth & Users APIs
+router.use("/auth", authRoutes);
+router.use("/users", usersRoutes);
+
+// DEV-11 / DEV-13: Jobs & Recruitment Requests APIs
+router.use("/public/jobs", publicJobsRouter);
+router.use("/jobs", jobsRoutes);
 router.use("/recruitment-requests", recruitmentRequestsRoutes);
 
 // DEV-05: Company Registration, Profile & Branding APIs

@@ -1,0 +1,26 @@
+# DEV-16 Candidate Ranking & Evaluation — Match Tier Thresholds
+# Authoritative reference: SRS §11.6, §29.6 (AI-SPEC-05), Decision B7
+
+version: "1.0.0"
+
+tiers:
+  - code: STRONG_FIT
+    label: "Strong Fit"
+    min_score: 80.0
+    max_score: 100.0
+    description: "High alignment across mandatory competencies, relevant experience, and domain requirements."
+  - code: GOOD_FIT
+    label: "Good Fit"
+    min_score: 65.0
+    max_score: 79.99
+    description: "Solid alignment with core job requirements and manageable upskilling needs."
+  - code: PARTIAL_FIT
+    label: "Partial Fit"
+    min_score: 45.0
+    max_score: 64.99
+    description: "Moderate alignment; notable proficiency or domain gaps warrant closer review."
+  - code: LOW_FIT
+    label: "Low Fit"
+    min_score: 0.0
+    max_score: 44.99
+    description: "Limited alignment with key requisition criteria."
