@@ -1134,9 +1134,14 @@ class TestFastAPIContractAndOpenAPI(unittest.TestCase):
             json_body=rank_payload,
             extra_headers={"Authorization": f"Bearer {worker_jwt}"},
         )
-        self.assertEqual(rank_status, 501)
-        self.assertEqual(rank_body["error"]["code"], "NOT_IMPLEMENTED_PHASE_1")
-        self.assertEqual(rank_body["error"]["referenceId"], "corr-qa-rank-001")
+        self.assertEqual(rank_status, 200)
+        self.assertEqual(rank_body["leaderboard"]["job_id"], "job-bi-001")
+        self.assertEqual(rank_body["leaderboard"]["total_candidates"], 1)
+        self.assertEqual(
+            rank_body["leaderboard"]["ranked_candidates"][0]["application_id"],
+            c1042.application_id,
+        )
+        self.assertTrue(rank_body["reranker_applied"])
 
         bad_rank_payload = dict(rank_payload)
         bad_rank_payload["tenant_id"] = "tenant-medcore-002"

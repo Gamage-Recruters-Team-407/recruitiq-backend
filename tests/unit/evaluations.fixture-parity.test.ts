@@ -27,6 +27,8 @@ import {
   EVIDENCE_STATUSES,
   GAP_SEVERITY_TIERS,
   GAP_STATUSES,
+  InternalRankedLeaderboardSchema,
+  InternalRankJobResponseSchema,
   MATCH_STATUSES,
   MATCH_TIERS,
   OVERRIDE_RATINGS,
@@ -34,6 +36,8 @@ import {
   PROFICIENCY_LEVELS,
   QUESTION_STATUSES,
   RAMP_UP_ESTIMATES,
+  RankedCandidateSchema,
+  RankedLeaderboardSchema,
   READINESS_TIERS,
   ReasonCodesResponseSchema,
   SCORE_SCALES,
@@ -877,5 +881,115 @@ describe('DEV-16 Cross-Language Python <-> TypeScript <-> MongoDB/Mongoose Parit
       .send({ status: 'EDITED' })
       .expect(400);
     expect(badQuestionRes.body.error.code).toBe('VALIDATION_ERROR');
+  });
+
+  it('validates live Python RankingService.rank_job_from_adapters JSON across all 3 jobs against Zod v4 InternalRankJobResponseSchema & public RankedLeaderboardSchema', () => {
+    const pythonBin = resolvePythonExecutable();
+    const rawJson = execFileSync(
+      pythonBin,
+      [
+        '-c',
+        [
+          'import json',
+          'from app.modules.candidate_ranking.adapters.mock import MockAdapterBundle',
+          'from app.modules.candidate_ranking.service import RankingService',
+          'bundle = MockAdapterBundle.from_default_fixtures()',
+          'svc = RankingService()',
+          'out = {',
+          '  "job-bi-001": svc.rank_job_from_adapters("tenant-acme-001", "job-bi-001", bundle).model_dump(mode="json"),',
+          '  "job-be-002": svc.rank_job_from_adapters("tenant-acme-001", "job-be-002", bundle).model_dump(mode="json"),',
+          '  "job-hc-003": svc.rank_job_from_adapters("tenant-medcore-002", "job-hc-003", bundle).model_dump(mode="json"),',
+          '}',
+          'print(json.dumps(out))',
+        ].join('\n'),
+      ],
+      { cwd: AI_SERVICE_DIR, encoding: 'utf-8', stdio: 'pipe' },
+    );
+
+    const liveResponses = JSON.parse(rawJson) as Record<string, Record<string, unknown>>;
+
+    for (const [jobId, rawResponse] of Object.entries(liveResponses)) {
+      const parsedResp = InternalRankJobResponseSchema.safeParse(rawResponse);
+      expect(
+        parsedResp.success,
+        `InternalRankJobResponseSchema failed for ${jobId}: ${
+          parsedResp.success ? '' : JSON.stringify(parsedResp.error.issues)
+        }`,
+      ).toBe(true);
+      if (!parsedResp.success) continue;
+
+      const parsedLb = InternalRankedLeaderboardSchema.safeParse(rawResponse['leaderboard']);
+      expect(parsedLb.success).toBe(true);
+      expect(parsedResp.data.reranker_applied).toBe(true);
+      expect(parsedResp.data.leaderboard.total_candidates).toBe(30);
+      expect(parsedResp.data.leaderboard.ranked_candidates).toHaveLength(30);
+
+      for (const candidate of parsedResp.data.leaderboard.ranked_candidates) {
+        expect(RankedCandidateSchema.safeParse(candidate).success).toBe(true);
+      }
+
+      // Verify clean projection into Express public paginated RankedLeaderboardSchema
+      const publicProjection = RankedLeaderboardSchema.safeParse({
+        job_id: parsedResp.data.leaderboard.job_id,
+        tenant_id: parsedResp.data.leaderboard.tenant_id,
+        requirement_version: parsedResp.data.leaderboard.requirement_version,
+        scoring_policy_version: parsedResp.data.leaderboard.scoring_policy_version,
+        reranker_version: parsedResp.data.leaderboard.reranker_version,
+        tiebreak_version: parsedResp.data.leaderboard.tiebreak_version,
+        blind_mode_applied: parsedResp.data.leaderboard.blind_mode_applied,
+        unmask_stage: parsedResp.data.leaderboard.blind_mode_applied ? 'INTERVIEW' : null,
+        advisory_disclaimer: 'Advisory AI ranking only — all hiring decisions remain human-led.',
+        pagination: {
+          page: 1,
+          page_size: 25,
+          total_items: parsedResp.data.leaderboard.total_candidates,
+          total_pages: 2,
+        },
+        applied_filters: { sort: 'rank', order: 'asc' },
+        items: parsedResp.data.leaderboard.ranked_candidates.slice(0, 25),
+        computed_at: parsedResp.data.leaderboard.computed_at,
+      });
+      expect(
+        publicProjection.success,
+        `Public RankedLeaderboardSchema projection failed for ${jobId}: ${
+          publicProjection.success ? '' : JSON.stringify(publicProjection.error.issues)
+        }`,
+      ).toBe(true);
+    }
+
+    // Verify exact Phase 2 ranking invariants across the JSON wire
+    const bi = InternalRankJobResponseSchema.parse(liveResponses['job-bi-001']);
+    const c1042 = bi.leaderboard.ranked_candidates.find((c) => c.application_id === 'app-c-1042')!;
+    expect(c1042.match_tier).toBe('STRONG_FIT');
+    expect(c1042.rank_components_json?.semantic_composite_score).toBe(84.6);
+    expect(c1042.rank_components_json?.penalty_cap_applied).toBe(false);
+
+    const mmc = bi.leaderboard.ranked_candidates.find((c) => c.application_id === 'app-bi-008')!;
+    expect(mmc.rank_components_json?.penalty_cap_applied).toBe(true);
+    expect(mmc.composite_compatibility_score).toBeLessThanOrEqual(69.0);
+    expect(mmc.match_tier).toBe('GOOD_FIT');
+
+    const tieA = bi.leaderboard.ranked_candidates.find(
+      (c) => c.application_id === fixtures.scenario_index['tie_pair_a'],
+    )!;
+    const tieB = bi.leaderboard.ranked_candidates.find(
+      (c) => c.application_id === fixtures.scenario_index['tie_pair_b'],
+    )!;
+    expect(tieA.rank_position!).toBeLessThan(tieB.rank_position!);
+
+    const be = InternalRankJobResponseSchema.parse(liveResponses['job-be-002']);
+    const twinA = be.leaderboard.ranked_candidates.find(
+      (c) => c.application_id === fixtures.scenario_index['twin_a'],
+    )!;
+    const twinB = be.leaderboard.ranked_candidates.find(
+      (c) => c.application_id === fixtures.scenario_index['twin_b'],
+    )!;
+    expect(twinA.composite_compatibility_score).toBe(twinB.composite_compatibility_score);
+    expect(twinA.rank_components_json?.rerank_score).toBe(
+      twinB.rank_components_json?.rerank_score,
+    );
+
+    const hc = InternalRankJobResponseSchema.parse(liveResponses['job-hc-003']);
+    expect(hc.leaderboard.blind_mode_applied).toBe(true);
   });
 });
