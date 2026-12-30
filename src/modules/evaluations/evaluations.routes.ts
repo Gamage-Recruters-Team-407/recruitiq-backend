@@ -1,6 +1,9 @@
-// DEV-16 | evaluations | Express routes (per-route auth/RBAC/tenant/validation — NEVER router.use!)
+// DEV-16 | evaluations | Express routes (per-route auth/RBAC/tenant/validation — NEVER root router.use!)
+import fs from 'node:fs';
+import path from 'node:path';
 import { Router } from 'express';
 import { rateLimit } from 'express-rate-limit';
+import swaggerUi from 'swagger-ui-express';
 import {
   authenticateEvaluationUser,
   authenticateServiceJwt,
@@ -39,6 +42,17 @@ function parsePositiveInt(raw: string | undefined, fallback: number): number {
   return Number.isFinite(parsed) && parsed > 0 ? parsed : fallback;
 }
 
+function loadOpenApiSpec(): Record<string, unknown> {
+  const specPath = path.resolve(
+    __dirname,
+    '../../../docs/api/dev16-evaluations-openapi.json',
+  );
+  const raw = fs.readFileSync(specPath, 'utf-8');
+  return JSON.parse(raw) as Record<string, unknown>;
+}
+
+const openApiSpec = loadOpenApiSpec();
+
 const evaluationWriteRateLimiter = rateLimit({
   windowMs: parsePositiveInt(process.env.EVAL_WRITE_RATE_LIMIT_WINDOW_MS, 60_000),
   limit: parsePositiveInt(process.env.EVAL_WRITE_RATE_LIMIT_MAX, 120),
@@ -57,12 +71,24 @@ const evaluationWriteRateLimiter = rateLimit({
 
 /**
  * Public DEV-16 router mounted under `/api` BEFORE DEV-11 `/jobs`.
- * CRITICAL: Never use `router.use(...)` at root so unrelated `/api/*` routes
+ * CRITICAL: Never use `router.use(middleware)` at root so unrelated `/api/*` routes
  * (DEV-04 `/auth`, `/users`, DEV-11 `/jobs`, `/health`) are never intercepted.
  */
 export const evaluationsRouter = Router();
 
-// 1. GET /api/evaluations/meta/reason-codes (LIVE — any authenticated staff role; no tenant header required)
+// 0. Swagger UI & OpenAPI 3.1.0 Spec (GET /api/docs and GET /api/docs.json)
+evaluationsRouter.get('/docs.json', (_req, res) => {
+  return res.status(200).json(openApiSpec);
+});
+evaluationsRouter.use(
+  '/docs',
+  swaggerUi.serve,
+  swaggerUi.setup(openApiSpec, {
+    customSiteTitle: 'RecruitIQ DEV-16 API Docs',
+  }),
+);
+
+// 1. GET /api/evaluations/meta/reason-codes (any authenticated staff role; no tenant header required)
 evaluationsRouter.get(
   '/evaluations/meta/reason-codes',
   authenticateEvaluationUser,
