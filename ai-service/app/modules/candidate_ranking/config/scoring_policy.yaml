@@ -23,8 +23,8 @@ mandatory_gap_penalty:
 # Stage 1 Cross-Encoder Re-Ranking configuration (AI-SPEC-05).
 reranker:
   enabled: true
-  model_name: "BAAI/bge-reranker-v2-m3"
-  fallback_model_name: "cross-encoder/ms-marco-MiniLM-L-6-v2"
+  model_name: "cross-encoder/ms-marco-MiniLM-L-6-v2"
+  fallback_model_name: "BAAI/bge-reranker-v2-m3"
   top_k: 25
   alpha: 0.15
 
