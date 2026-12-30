@@ -1,5 +1,23 @@
 """DEV-16 Candidate Ranking & Evaluation — Deterministic Core Public API."""
 
+from .evaluator import (
+    EvaluationGovernanceError,
+    build_fallback_evaluation,
+    generate_candidate_evaluation,
+)
+from .evidence_validator import (
+    EvidenceValidationResult,
+    validate_evidence_grounding,
+)
+from .policy_guard import (
+    PolicyGuardResult,
+    enforce_policy_guard,
+)
+from .proficiency import (
+    ProficiencySignalSummary,
+    detect_verification_flags,
+    infer_skill_proficiencies,
+)
 from .ranker import (
     InvalidWeightsError,
     MissingSkillGapError,
@@ -18,6 +36,13 @@ from .reranker import (
     RerankCandidateInput,
     RerankCandidateOutput,
     apply_topk_rerank,
+)
+from .sanitizer import (
+    SanitizedCVResult,
+    extract_academic_identifiers,
+    sanitize_cv_summary,
+    sanitize_evidence_items,
+    sanitize_text,
 )
 from .tiebreak import (
     SUPPORTED_TIEBREAK_FIELDS,
@@ -55,4 +80,24 @@ __all__ = [
     "assign_unique_candidate_labels",
     "compute_median_decimal",
     "rank_candidates",
+    # Phase 3: Sanitizer
+    "SanitizedCVResult",
+    "extract_academic_identifiers",
+    "sanitize_text",
+    "sanitize_cv_summary",
+    "sanitize_evidence_items",
+    # Phase 3: Proficiency & neutral verification flags
+    "ProficiencySignalSummary",
+    "infer_skill_proficiencies",
+    "detect_verification_flags",
+    # Phase 3: Evidence grounding validator
+    "EvidenceValidationResult",
+    "validate_evidence_grounding",
+    # Phase 3: Bias/PII/structural policy guard
+    "PolicyGuardResult",
+    "enforce_policy_guard",
+    # Phase 3: Evaluation orchestrator & fallback
+    "EvaluationGovernanceError",
+    "build_fallback_evaluation",
+    "generate_candidate_evaluation",
 ]
