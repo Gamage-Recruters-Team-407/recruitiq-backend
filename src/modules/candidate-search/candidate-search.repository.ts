@@ -3,9 +3,12 @@ import {
   CandidateTag,
   CreateCandidateTagInput,
   UpdateCandidateTagInput,
+  CreateSavedSearchInput,
+  UpdateSavedSearchInput,
+  SavedCandidateSearch,
 } from "./candidate-search.types";
 
-/* Candidate Tags Respository */
+/* Candidate Tags Repository */
 
 export interface CandidateTagsRepository {
   create(
@@ -32,5 +35,39 @@ export interface CandidateTagsRepository {
   delete(
     tagId: string,
     companyId: string
+  ): Promise<boolean>;
+}
+
+/* Saved Candidate Search Repository */
+
+export interface SavedSearchRepository {
+  create(
+    input: CreateSavedSearchInput,
+    companyId: string,
+    ownerUserId: string
+  ): Promise<SavedCandidateSearch>;
+
+  findById(
+    searchId: string,
+    companyId: string,
+    ownerUserId: string
+  ): Promise<SavedCandidateSearch | null>;
+
+  findByOwner(
+    companyId: string,
+    ownerUserId: string
+  ): Promise<SavedCandidateSearch[]>;
+
+  update(
+    searchId: string,
+    companyId: string,
+    ownerUserId: string,
+    input: UpdateSavedSearchInput
+  ): Promise<SavedCandidateSearch | null>;
+
+  delete(
+    searchId: string,
+    companyId: string,
+    ownerUserId: string
   ): Promise<boolean>;
 }
