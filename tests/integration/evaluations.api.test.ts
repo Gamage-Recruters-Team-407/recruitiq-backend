@@ -527,7 +527,7 @@ describe('DEV-16 Live Express API Integration Suite (Phase 5)', () => {
     expect(lockedQ.body.error.code).toBe('EVALUATION_LOCKED');
   });
 
-  it('serves GET /assessment-summary (4 unblended blocks), POST /rankings/rescore (202), and Swagger /api/docs + /api/docs.json', async () => {
+  it('serves GET /assessment-summary (4 unblended blocks), POST /rankings/rescore (202), and DEV-16 Swagger /api/evaluations/docs without shadowing DEV-05 /api/docs', async () => {
     seedUpstreamContext({ blindEnabled: true, strictAcademic: true, stage: 'SCREENING' });
     const svcJwt = mintAiToExpressJwt();
 
@@ -614,12 +614,21 @@ describe('DEV-16 Live Express API Integration Suite (Phase 5)', () => {
       .send({ reason: 'HM attempt' })
       .expect(403);
 
-    // 3. Swagger UI (/api/docs/) & OpenAPI JSON (/api/docs.json)
-    const docsHtml = await request(app).get('/api/docs/').expect(200);
-    expect(docsHtml.text.toLowerCase()).toContain('swagger');
+    // 3. DEV-16 Swagger UI (/api/evaluations/docs/) & OpenAPI JSON (/api/evaluations/docs.json + /api/docs.json)
+    // while keeping DEV-05 Swagger UI (/api/docs/) intact
+    const dev16DocsHtml = await request(app).get('/api/evaluations/docs/').expect(200);
+    expect(dev16DocsHtml.text.toLowerCase()).toContain('swagger');
+    expect(dev16DocsHtml.text).toContain('RecruitIQ DEV-16 API Docs');
 
-    const docsJson = await request(app).get('/api/docs.json').expect(200);
+    const dev05DocsHtml = await request(app).get('/api/docs/').expect(200);
+    expect(dev05DocsHtml.text.toLowerCase()).toContain('swagger');
+
+    const docsJson = await request(app).get('/api/evaluations/docs.json').expect(200);
     expect(docsJson.body.openapi).toBe('3.1.0');
     expect(Object.keys(docsJson.body.paths)).toHaveLength(9);
+
+    const legacyDocsJson = await request(app).get('/api/docs.json').expect(200);
+    expect(legacyDocsJson.body.openapi).toBe('3.1.0');
+    expect(Object.keys(legacyDocsJson.body.paths)).toHaveLength(9);
   });
 });

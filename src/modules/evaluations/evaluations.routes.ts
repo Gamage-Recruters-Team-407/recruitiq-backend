@@ -76,12 +76,15 @@ const evaluationWriteRateLimiter = rateLimit({
  */
 export const evaluationsRouter = Router();
 
-// 0. Swagger UI & OpenAPI 3.1.0 Spec (GET /api/docs and GET /api/docs.json)
+// 0. DEV-16 Swagger UI & OpenAPI 3.1.0 Spec (scoped under /api/evaluations/docs so DEV-05 /api/docs stays untouched)
 evaluationsRouter.get('/docs.json', (_req, res) => {
   return res.status(200).json(openApiSpec);
 });
+evaluationsRouter.get('/evaluations/docs.json', (_req, res) => {
+  return res.status(200).json(openApiSpec);
+});
 evaluationsRouter.use(
-  '/docs',
+  '/evaluations/docs',
   swaggerUi.serve,
   swaggerUi.setup(openApiSpec, {
     customSiteTitle: 'RecruitIQ DEV-16 API Docs',
