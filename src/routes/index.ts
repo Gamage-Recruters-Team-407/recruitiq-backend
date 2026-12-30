@@ -1,8 +1,12 @@
 
 import { Router } from "express";
+import aiGovernanceRoutes from "../modules/ai-governance/ai-governance.routes";
 import authRoutes from "../modules/auth/auth.routes";
+import departmentsRoutes from "../modules/departments/departments.routes";
 import jobsRoutes, { publicJobsRouter } from "../modules/jobs/jobs.routes";
+import policiesRoutes from "../modules/policies/policies.routes";
 import recruitmentRequestsRoutes from "../modules/recruitment-requests/recruitment-requests.routes";
+import teamMembersRoutes from "../modules/team-members/team-members.routes";
 import usersRoutes from "../modules/users/users.routes";
 import messagingRoutes from "../modules/messaging/messaging.routes";
 import notificationsRoutes from "../modules/notifications/notifications.routes";
@@ -23,11 +27,6 @@ router.get("/health", (_req, res) => {
 router.use("/auth", authRoutes);
 router.use("/users", usersRoutes);
 
-// DEV-11 / DEV-13: Jobs & Recruitment Requests APIs
-router.use("/public/jobs", publicJobsRouter);
-router.use("/jobs", jobsRoutes);
-router.use("/recruitment-requests", recruitmentRequestsRoutes);
-
 // DEV-05: Company Registration, Profile & Branding APIs
 router.use("/companies", companiesRouter);
 router.use("/public/companies", publicCompaniesRouter);
@@ -37,6 +36,17 @@ router.use("/admin", administrationRouter);
 
 // DEV-05: Swagger / OpenAPI Documentation
 router.use("/docs", dev05SwaggerRouter);
+
+// DEV-06: Organization, HR Team Management, Policies & AI Governance APIs
+router.use("/departments", departmentsRoutes);
+router.use("/team-members", teamMembersRoutes);
+router.use("/policies", policiesRoutes);
+router.use("/ai-governance", aiGovernanceRoutes);
+
+// DEV-11 / DEV-13: Jobs & Recruitment Requests APIs
+router.use("/public/jobs", publicJobsRouter);
+router.use("/jobs", jobsRoutes);
+router.use("/recruitment-requests", recruitmentRequestsRoutes);
 
 // DEV-22: Messaging & Notification Delivery
 router.use(messagingRoutes);
