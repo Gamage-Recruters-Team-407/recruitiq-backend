@@ -19,9 +19,11 @@ import {
   ApplicationStageContextSchema,
   CandidateEvaluationSchema as ZodCandidateEvaluationSchema,
   CONFIDENCE_BANDS,
+  Dev16DomainEventSchema,
   DIMENSION_KEYS,
   ENGINE_MODES,
   EVALUATION_STATUSES,
+  EvaluationLowConfidenceEventSchema,
   EvaluationOverrideSchema as ZodEvaluationOverrideSchema,
   EVIDENCE_MATCH_TYPES,
   EVIDENCE_STATUSES,
@@ -1052,5 +1054,90 @@ describe('DEV-16 Cross-Language Python <-> TypeScript <-> MongoDB/Mongoose Parit
     expect(fbEval.composite_compatibility_score).toBe(84.6);
     expect(fbEval.dimension_scores_json).toHaveLength(0);
     expect(fbEval.executive_summary).toBe('');
+  });
+
+  it('validates Phase 4 live EvaluationLowConfidenceEvent JSON & Counterfactual Twin Fairness Audit report', () => {
+    const pythonBin = resolvePythonExecutable();
+    const rawJson = execFileSync(
+      pythonBin,
+      [
+        '-c',
+        [
+          'import json',
+          'from app.modules.candidate_ranking.adapters.mock import MockAdapterBundle',
+          'from app.modules.candidate_ranking.service import EvaluationService',
+          'from evaluation.fairness import run_default_fairness_audit',
+          'bundle = MockAdapterBundle.from_default_fixtures()',
+          'svc = EvaluationService()',
+          'ds = bundle.dataset',
+          'sparse = ds.get_scenario("sparse_cv")',
+          'ocr = ds.get_scenario("ocr_noise")',
+          'c1042 = ds.get_scenario("c_1042")',
+          'acme_policy = ds.tenant_policies["tenant-acme-001"]',
+          'resp_sparse = svc.evaluate_candidate_from_adapters(sparse.tenant_id, sparse.application_id, bundle)',
+          'resp_ocr = svc.evaluate_candidate_from_adapters(ocr.tenant_id, ocr.application_id, bundle)',
+          'resp_c1042 = svc.evaluate_candidate_from_adapters(c1042.tenant_id, c1042.application_id, bundle)',
+          'evt_sparse = svc.build_low_confidence_event(resp_sparse, job_id=sparse.job_id, tenant_policy=acme_policy, correlation_id="corr-phase4-sparse")',
+          'evt_ocr = svc.build_low_confidence_event(resp_ocr, job_id=ocr.job_id, tenant_policy=acme_policy, correlation_id="corr-phase4-ocr")',
+          'evt_c1042 = svc.build_low_confidence_event(resp_c1042, job_id=c1042.job_id, tenant_policy=acme_policy)',
+          'fairness = run_default_fairness_audit()',
+          'print(json.dumps({',
+          '  "low_conf_event": evt_sparse.model_dump(mode="json") if evt_sparse else None,',
+          '  "ocr_low_conf_event": evt_ocr.model_dump(mode="json") if evt_ocr else None,',
+          '  "c1042_event": evt_c1042.model_dump(mode="json") if evt_c1042 else None,',
+          '  "fairness_report": fairness.to_dict(),',
+          '}))',
+        ].join('\n'),
+      ],
+      { cwd: AI_SERVICE_DIR, encoding: 'utf-8', stdio: 'pipe' },
+    );
+
+    const payload = JSON.parse(rawJson) as {
+      low_conf_event: Record<string, unknown> | null;
+      ocr_low_conf_event: Record<string, unknown> | null;
+      c1042_event: Record<string, unknown> | null;
+      fairness_report: {
+        total_pairs: number;
+        passed_pairs: number;
+        failed_pairs: number;
+        max_ranking_delta: number;
+        max_rerank_delta: number;
+        max_evaluation_delta: number;
+        max_dimension_delta: number;
+        max_confidence_delta: number;
+        total_pii_leaks: number;
+        passed: boolean;
+      };
+    };
+
+    // High-confidence #C-1042 emits no low-confidence alert event
+    expect(payload.c1042_event).toBeNull();
+
+    // Low-confidence sparse_cv & ocr_noise emit zero-PII events passing strict Zod v4 schemas
+    for (const [label, evt] of [
+      ['sparse_cv', payload.low_conf_event],
+      ['ocr_noise', payload.ocr_low_conf_event],
+    ] as const) {
+      expect(evt, `Expected low-confidence event for ${label}`).not.toBeNull();
+      const parsedEvent = EvaluationLowConfidenceEventSchema.safeParse(evt);
+      expect(
+        parsedEvent.success,
+        `EvaluationLowConfidenceEventSchema failed for ${label}: ${
+          parsedEvent.success ? '' : JSON.stringify(parsedEvent.error.issues)
+        }`,
+      ).toBe(true);
+      expect(Dev16DomainEventSchema.safeParse(evt).success).toBe(true);
+    }
+
+    // Counterfactual Twin Fairness Audit report passes with 0.00 deltas & 0 PII leaks
+    expect(payload.fairness_report.passed).toBe(true);
+    expect(payload.fairness_report.total_pairs).toBeGreaterThanOrEqual(6);
+    expect(payload.fairness_report.failed_pairs).toBe(0);
+    expect(payload.fairness_report.max_ranking_delta).toBe(0);
+    expect(payload.fairness_report.max_rerank_delta).toBe(0);
+    expect(payload.fairness_report.max_evaluation_delta).toBe(0);
+    expect(payload.fairness_report.max_dimension_delta).toBe(0);
+    expect(payload.fairness_report.max_confidence_delta).toBe(0);
+    expect(payload.fairness_report.total_pii_leaks).toBe(0);
   });
 });
