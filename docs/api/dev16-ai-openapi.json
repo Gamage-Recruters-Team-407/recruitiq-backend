@@ -12,7 +12,7 @@
           "DEV-16 Candidate Ranking & Evaluation"
         ],
         "summary": "Generate structured multi-criteria AI candidate evaluation scorecard",
-        "description": "Internal-only endpoint (service JWT). Synthesizes a grounded, blind-compliant 6-dimension CandidateEvaluation scorecard from upstream DEV-15 SemanticMatchResult, DEV-17 SkillGapReport, DEV-09 ParsedCVSummary, and DEV-06 TenantPolicyConfig. Advisory only \u2014 never performs hiring dispositions (BR-001).",
+        "description": "Internal-only endpoint (service JWT). Synthesizes a grounded, blind-compliant 6-dimension CandidateEvaluation scorecard from upstream DEV-15 SemanticMatchResult, DEV-17 SkillGapReport, DEV-09 ParsedCVSummary, and DEV-06 TenantPolicyConfig with PII stripping, prompt-injection neutralization, evidence validation, bias policy guards, retry-once at temperature 0, and deterministic RULE_FALLBACK (SRS §12.7). Advisory only — never performs hiring dispositions (BR-001).",
         "operationId": "generateCandidateEvaluation",
         "requestBody": {
           "content": {
@@ -36,7 +36,7 @@
             }
           },
           "400": {
-            "description": "Validation or tenant-alignment error.",
+            "description": "Validation, governance, tenant/job isolation, or pillar weight error.",
             "content": {
               "application/json": {
                 "schema": {
@@ -75,16 +75,6 @@
               }
             }
           },
-          "501": {
-            "description": "Phase 1 contract placeholder; engine execution lands in Phases 2-3.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ApiErrorResponse"
-                }
-              }
-            }
-          },
           "422": {
             "description": "Validation Error",
             "content": {
@@ -95,7 +85,12 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "ServiceJWT": []
+          }
+        ]
       }
     },
     "/internal/v1/jobs/{job_id}/rank": {
@@ -106,6 +101,11 @@
         "summary": "Compute deterministic advisory candidate ranking for a job requisition",
         "description": "Internal-only endpoint (service JWT). Ranks active applicants for a single tenant-scoped job requisition using DEV-15 composite scores, mandatory skill coverage, configurable penalty cap, top-K cross-encoder reranking, and versioned tie-breaking (AI-SPEC-05). Advisory only (BR-001).",
         "operationId": "rankJobCandidates",
+        "security": [
+          {
+            "ServiceJWT": []
+          }
+        ],
         "parameters": [
           {
             "name": "job_id",
@@ -143,7 +143,7 @@
             }
           },
           "400": {
-            "description": "Validation or tenant-alignment error.",
+            "description": "Validation, governance, tenant/job isolation, or pillar weight error.",
             "content": {
               "application/json": {
                 "schema": {
@@ -174,16 +174,6 @@
           },
           "500": {
             "description": "Unexpected internal error (referenceId only; no stack trace).",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ApiErrorResponse"
-                }
-              }
-            }
-          },
-          "501": {
-            "description": "Phase 1 contract placeholder; engine execution lands in Phases 2-3.",
             "content": {
               "application/json": {
                 "schema": {
@@ -253,7 +243,7 @@
           "referenceId"
         ],
         "title": "ApiErrorDetail",
-        "description": "Standard SRS \u00a724.3 error detail payload."
+        "description": "Standard SRS §24.3 error detail payload."
       },
       "ApiErrorResponse": {
         "properties": {
@@ -267,7 +257,7 @@
           "error"
         ],
         "title": "ApiErrorResponse",
-        "description": "Standard SRS \u00a724.3 error envelope."
+        "description": "Standard SRS §24.3 error envelope."
       },
       "AppliedWeights": {
         "properties": {
@@ -549,7 +539,7 @@
           "created_at"
         ],
         "title": "CandidateEvaluation",
-        "description": "Immutable AI Candidate Evaluation Scorecard (SRS \u00a712.5 + BR-007 exact field names)."
+        "description": "Immutable AI Candidate Evaluation Scorecard (SRS §12.5 + BR-007 exact field names)."
       },
       "ComparativeDeltaAttributes": {
         "properties": {
@@ -650,7 +640,7 @@
           "CAREER_PROGRESSION_CONSISTENCY"
         ],
         "title": "DimensionKey",
-        "description": "Six standardized multi-criteria evaluation rubric dimensions (SRS \u00a712.4)."
+        "description": "Six standardized multi-criteria evaluation rubric dimensions (SRS §12.4)."
       },
       "DimensionScore": {
         "properties": {
@@ -696,7 +686,7 @@
           "RULE_FALLBACK"
         ],
         "title": "EngineMode",
-        "description": "Execution mode for semantic matching or evaluation inference (SRS \u00a711.6)."
+        "description": "Execution mode for semantic matching or evaluation inference (SRS §11.6)."
       },
       "EvaluationGenerateRequest": {
         "properties": {
@@ -813,7 +803,7 @@
           "FAILED"
         ],
         "title": "EvaluationStatus",
-        "description": "Processing lifecycle status for DEV-16 CandidateEvaluation (SRS \u00a712.5)."
+        "description": "Processing lifecycle status for DEV-16 CandidateEvaluation (SRS §12.5)."
       },
       "EvidenceItem": {
         "properties": {
@@ -887,7 +877,7 @@
           "PARTIAL"
         ],
         "title": "EvidenceMatchType",
-        "description": "Classification of a matched skill evidence snippet (SRS \u00a711.6)."
+        "description": "Classification of a matched skill evidence snippet (SRS §11.6)."
       },
       "EvidenceStatus": {
         "type": "string",
@@ -907,7 +897,7 @@
           "MINOR"
         ],
         "title": "GapSeverityTier",
-        "description": "Severity tier for skill gaps and evaluation risks (SRS \u00a713.5)."
+        "description": "Severity tier for skill gaps and evaluation risks (SRS §13.5)."
       },
       "GapStatus": {
         "type": "string",
@@ -918,7 +908,7 @@
           "MISSING"
         ],
         "title": "GapStatus",
-        "description": "Diagnostic state for a single skill in DEV-17 SkillGapItem (SRS \u00a713.5)."
+        "description": "Diagnostic state for a single skill in DEV-17 SkillGapItem (SRS §13.5)."
       },
       "HTTPValidationError": {
         "properties": {
@@ -944,7 +934,7 @@
           "FAILED"
         ],
         "title": "MatchStatus",
-        "description": "Processing lifecycle status for DEV-15 SemanticMatchResult (SRS \u00a711.5)."
+        "description": "Processing lifecycle status for DEV-15 SemanticMatchResult (SRS §11.5)."
       },
       "MatchTier": {
         "type": "string",
@@ -1278,7 +1268,7 @@
           "LONG"
         ],
         "title": "RampUpEstimate",
-        "description": "Estimated post-hire upskilling ramp-up window (SRS \u00a713.5)."
+        "description": "Estimated post-hire upskilling ramp-up window (SRS §13.5)."
       },
       "RankComponents": {
         "properties": {
@@ -1674,7 +1664,7 @@
           "SIGNIFICANT_GAP"
         ],
         "title": "ReadinessTier",
-        "description": "Skill gap readiness tier from DEV-17 SkillGapReport (SRS \u00a713.5)."
+        "description": "Skill gap readiness tier from DEV-17 SkillGapReport (SRS §13.5)."
       },
       "RiskItem": {
         "properties": {
@@ -1930,7 +1920,7 @@
           "computed_at"
         ],
         "title": "SemanticMatchResult",
-        "description": "Upstream DEV-15 semantic matching output (SRS \u00a711.6 exact field names)."
+        "description": "Upstream DEV-15 semantic matching output (SRS §11.6 exact field names)."
       },
       "SkillGapItem": {
         "properties": {
@@ -2027,7 +2017,7 @@
           "target_level"
         ],
         "title": "SkillGapItem",
-        "description": "Individual skill gap line item linked to a SkillGapReport (SRS \u00a713.5)."
+        "description": "Individual skill gap line item linked to a SkillGapReport (SRS §13.5)."
       },
       "SkillGapReport": {
         "properties": {
@@ -2159,7 +2149,7 @@
           "computed_at"
         ],
         "title": "SkillGapReport",
-        "description": "Upstream DEV-17 skill gap diagnostic report (SRS \u00a713.5 exact field names)."
+        "description": "Upstream DEV-17 skill gap diagnostic report (SRS §13.5 exact field names)."
       },
       "StrengthItem": {
         "properties": {
@@ -2414,6 +2404,14 @@
         ],
         "title": "VerificationFlag",
         "description": "Neutral factual ambiguity requiring human screening clarification (SRS FR-EVL-002)."
+      }
+    },
+    "securitySchemes": {
+      "ServiceJWT": {
+        "type": "http",
+        "description": "Internal HS256 Service-to-Service Bearer JWT (token_type='service', iss in {'recruitiq-backend','recruitiq-ai-worker'}, aud='recruitiq-ai-service'). Human user JWTs are rejected.",
+        "scheme": "bearer",
+        "bearerFormat": "JWT"
       }
     }
   }

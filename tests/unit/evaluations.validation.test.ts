@@ -30,6 +30,8 @@ import {
   GetReasonCodesRequestSchema,
   InternalEvaluationResultAckSchema,
   InternalEvaluationResultBodySchema,
+  InternalRankJobResponseSchema,
+  InternalRankedLeaderboardSchema,
   JobRankingsQuerySchema,
   MATCH_STATUSES,
   MATCH_TIERS,
@@ -610,6 +612,89 @@ describe('DEV-16 Core DTO Schemas', () => {
         blind_mode_applied: true,
         locked_at: null,
         evaluated_at: '2026-12-29T09:00:00Z',
+      }).success,
+    ).toBe(false);
+  });
+
+  it('validates InternalRankedLeaderboardSchema and InternalRankJobResponseSchema (Python RankJobResponse parity)', () => {
+    const validCandidate = {
+      rank_position: 1,
+      evaluation_id: 'eval-c-1042-v1',
+      application_id: 'app-c-1042',
+      candidate_label: 'Candidate #C-1042',
+      composite_compatibility_score: 84.19,
+      match_tier: 'STRONG_FIT' as const,
+      readiness_index_score: 78.0,
+      readiness_tier: 'NEAR_READY_TRAINABLE' as const,
+      mandatory_met_count: 3,
+      mandatory_total_count: 4,
+      critical_cnt: 0,
+      moderate_cnt: 1,
+      minor_cnt: 2,
+      evaluation_confidence: 0.92,
+      confidence_band: 'HIGH' as const,
+      low_confidence_alert_flag: false,
+      status: 'COMPLETED' as const,
+      human_override_flag: false,
+      blind_mode_applied: false,
+      rank_components_json: {
+        semantic_composite_score: 84.6,
+        mandatory_coverage_ratio: 0.75,
+        readiness_index_score: 78.0,
+        proficiency_depth_score: 87.5,
+        rerank_score: 0.8185,
+        rerank_alpha: 0.15,
+        penalty_cap_applied: false,
+        penalty_cap_value: null,
+        tiebreak_version: '1.0.0',
+        tiebreak_keys: [84.19, 3, 78.0, 0.8185, 'app-c-1042'],
+      },
+      comparative_delta_attributes: {
+        rank_percentile: 96.7,
+        score_vs_job_median: 14.2,
+        score_vs_top_candidate: 0.0,
+        mandatory_coverage_pct: 75.0,
+        critical_gap_count: 0,
+        moderate_gap_count: 1,
+        minor_gap_count: 2,
+        top_differentiators: ['Strong SQL & Power BI'],
+        key_tradeoffs: ['DAX moderate gap'],
+      },
+    };
+
+    const validInternalResponse = {
+      leaderboard: {
+        tenant_id: 'tenant-acme-001',
+        job_id: 'job-bi-001',
+        requirement_version: 2,
+        scoring_policy_version: '1.0.0',
+        reranker_version: 'deterministic-cross-encoder-v1.0.0',
+        tiebreak_version: '1.0.0',
+        blind_mode_applied: false,
+        total_candidates: 1,
+        ranked_candidates: [validCandidate],
+        computed_at: '2026-12-30T08:50:00Z',
+      },
+      reranker_applied: true,
+      processing_ms: 12,
+    };
+
+    expect(InternalRankJobResponseSchema.safeParse(validInternalResponse).success).toBe(true);
+
+    // Non-increasing rank positions must fail
+    expect(
+      InternalRankedLeaderboardSchema.safeParse({
+        ...validInternalResponse.leaderboard,
+        total_candidates: 2,
+        ranked_candidates: [validCandidate, { ...validCandidate, rank_position: 1 }],
+      }).success,
+    ).toBe(false);
+
+    // ranked_candidates.length > total_candidates must fail
+    expect(
+      InternalRankedLeaderboardSchema.safeParse({
+        ...validInternalResponse.leaderboard,
+        total_candidates: 0,
       }).success,
     ).toBe(false);
   });

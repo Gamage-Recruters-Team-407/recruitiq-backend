@@ -1056,6 +1056,10 @@ CandidateEvaluationSchema.index(
   { tenant_id: 1, low_confidence_alert_flag: 1 },
   { name: 'idx_candidate_evaluations_tenant_low_confidence' },
 );
+CandidateEvaluationSchema.index(
+  { tenant_id: 1, job_id: 1, evaluation_version: -1 },
+  { name: 'idx_candidate_evaluations_tenant_job_version_desc' },
+);
 
 // Mongoose 9 Immutability Middleware on CandidateEvaluationSchema
 CandidateEvaluationSchema.pre('save', function () {

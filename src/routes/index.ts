@@ -1,8 +1,8 @@
-
 import { Router } from "express";
 import aiGovernanceRoutes from "../modules/ai-governance/ai-governance.routes";
 import authRoutes from "../modules/auth/auth.routes";
 import departmentsRoutes from "../modules/departments/departments.routes";
+import evaluationsRoutes from "../modules/evaluations/evaluations.routes";
 import jobsRoutes, { publicJobsRouter } from "../modules/jobs/jobs.routes";
 import policiesRoutes from "../modules/policies/policies.routes";
 import recruitmentRequestsRoutes from "../modules/recruitment-requests/recruitment-requests.routes";
@@ -43,8 +43,13 @@ router.use("/team-members", teamMembersRoutes);
 router.use("/policies", policiesRoutes);
 router.use("/ai-governance", aiGovernanceRoutes);
 
-// DEV-11 / DEV-13: Jobs & Recruitment Requests APIs
+// DEV-11 / DEV-13: Public Jobs APIs
 router.use("/public/jobs", publicJobsRouter);
+
+// DEV-16: AI Candidate Ranking & Evaluations APIs (mounted before DEV-11 /jobs so /jobs/:id/rankings* uses DEV-04 JWT auth, and before DEV-22 root-mounted routers)
+router.use(evaluationsRoutes);
+
+// DEV-11 / DEV-13: Jobs & Recruitment Requests APIs
 router.use("/jobs", jobsRoutes);
 router.use("/recruitment-requests", recruitmentRequestsRoutes);
 
