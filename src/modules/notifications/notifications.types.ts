@@ -30,7 +30,8 @@ export type NotificationEventType =
   | 'INTERNAL_MENTION'
   | 'PIPELINE_SLA_AGING'
   | 'AI_SERVICE_FALLBACK'
-  | 'CONSENT_RETENTION_EXPIRING';
+  | 'CONSENT_RETENTION_EXPIRING'
+  | 'JOB_PUBLISHED';
 
 export interface NotificationEventMetadata {
   mandatory: boolean;
@@ -175,6 +176,12 @@ export const NOTIFICATION_EVENT_CATALOGUE: Record<NotificationEventType, Notific
     defaultChannels: ['EMAIL'],
     category: 'SECURITY',
     description: 'Candidate data retention consent expiry notice',
+  },
+     JOB_PUBLISHED: {
+    mandatory: false,
+    defaultChannels: ['IN_APP'],
+    category: 'APPLICATIONS',
+    description: 'A job has been published and is available for applications',
   },
 };
 
