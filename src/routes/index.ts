@@ -1,4 +1,5 @@
 import { Router } from "express";
+import cvManagementRoutes from "../modules/cv-management/cv-management.routes";
 import aiGovernanceRoutes from "../modules/ai-governance/ai-governance.routes";
 import authRoutes from "../modules/auth/auth.routes";
 import departmentsRoutes from "../modules/departments/departments.routes";
@@ -42,6 +43,9 @@ router.use("/departments", departmentsRoutes);
 router.use("/team-members", teamMembersRoutes);
 router.use("/policies", policiesRoutes);
 router.use("/ai-governance", aiGovernanceRoutes);
+
+// DEV-08: CV Upload, Verification & Document Management APIs
+router.use("/cv", cvManagementRoutes);
 
 // DEV-11 / DEV-13: Public Jobs APIs
 router.use("/public/jobs", publicJobsRouter);
