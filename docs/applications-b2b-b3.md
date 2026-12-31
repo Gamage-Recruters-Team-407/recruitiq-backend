@@ -68,3 +68,44 @@ Coordinate the stage update, history and interview changes in one transaction be
 exposing a withdrawal API. No pipeline history or CV content is stored here.
 
 Offline schema checks and mocked session tests do not establish server-side enforcement.
+
+## B4 integration status at 9f0e220
+
+The following findings supersede the pending DEV-11 lookup above. No application
+endpoint is registered. The new adapters in `applications.jobs.ts` can be supplied
+to the existing transactional service as its `jobs` and `versions` dependencies.
+
+- `Dev11PublishedJobReader` uses `JobsRepository.findPublishedPublicById`. It
+  accepts only public PUBLISHED jobs with no deadline or a strictly future
+  closing instant. The same public projection provides the string tenant,
+  screening questions, job revision and exact snapshot pointer. An empty
+  question array is valid. A missing projection fails closed.
+- `Dev11RequirementVersionResolver` implements both version ports. It calls
+  `JobRequisitionVersionRepository.findByIdAndTenant` and checks the returned
+  snapshot ID, tenant, job ID and positive safe-integer version. The transactional
+  service persists that ID and number separately. Snapshot publication status
+  is historical because DEV-11 can publish a job after taking the snapshot.
+- DEV-11 updates a job, creates a snapshot and sets the pointer in separate
+  operations. A fresh public read verifies eligibility, tenant, revision and
+  pointer again on every resolution. A stale pointer fails closed. No latest
+  version query or fallback is used. Repository failures propagate.
+- The transactional reader requires an active session. Neither DEV-11 helper
+  accepts a session, so its reads cannot be explicitly bound to that session.
+  Rechecking narrows the race but cannot exclude an edit or closure between the
+  last read and commit. Agree on a concurrency guard with DEV-11 before launch.
+  DEV-13 application and future CV writes still require the same transaction.
+
+### Other shared dependencies
+
+| Owner | Confirmed contract and outstanding work |
+| --- | --- |
+| DEV-04 | `authenticate` sets `req.user.id` from the token subject. Future candidate routes must use `authorize('JOB_SEEKER')` and pass the authenticated ID separately. |
+| DEV-07 | Candidate service and repository are placeholders. Keep the identity resolver until a verified User to CandidateProfile mapping exists. |
+| DEV-08 | CV management has no verified, owned snapshot creator accepting the application ID and session. Keep `SnapshotCreator` unbound. |
+| DEV-14 | Keep APPLIED, the seven active stages, HIRED/REJECTED/WITHDRAWN terminal stages, BR-006 partial uniqueness and optimistic version checks. The shared transition and history service is still a placeholder. |
+| DEV-15 | No matching submission or queue producer contract is implemented in ai-matching. |
+| DEV-22 | `dispatchNotification` supports `APPLICATION_SUBMITTED` and `NEW_JOB_APPLICATION`, with template variables and idempotency keys. The repository uses seeded in-memory records. Production recipients, durable delivery and post-commit dispatch remain pending. |
+
+Reference allocation, index rollout, isolated transaction verification and the
+downstream mappings above remain launch dependencies. B4 tests inject DEV-11
+repository doubles and run without a database, notification dispatch or queue.
