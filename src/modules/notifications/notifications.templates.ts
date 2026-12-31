@@ -128,6 +128,11 @@ const DEFAULT_TEMPLATES: Record<NotificationEventType, TemplateContract> = {
     title: 'Action required: Renew your RecruitIQ data consent',
     body: 'Hi {{candidate_name}}, your talent pool retention consent is expiring soon. Sign in to renew or manage your privacy preferences.',
   },
+      JOB_PUBLISHED: {
+    id: 'tpl-default-job-published',
+    title: 'Job Published: {{job_title}}',
+    body: 'The job "{{job_title}}" has been published and is now available in RecruitIQ.',
+  },
 };
 
 export interface TemplateResolver {
