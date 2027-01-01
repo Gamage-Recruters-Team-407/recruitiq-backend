@@ -74,9 +74,8 @@ export interface ApplicationOwner {
 }
 
 export interface SnapshotCreator {
-  createForApplication(input: {
+  createForApplication(input: ApplicationOwner & {
     cvDocumentId: string;
-    userId: string;
     applicationId: string;
     session: ClientSession;
   }): Promise<(ApplicationOwner & { cvSnapshotId: string; cvDocumentId: string }) | null>;
