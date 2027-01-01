@@ -102,7 +102,7 @@ export const getMyDev21Overview = async (req: Request, res: Response) => {
       })
         .sort({ updatedAt: -1 })
         .limit(50),
-      InterviewQuestion.find().sort({ createdAt: -1 }).limit(30),
+      InterviewQuestion.find({ tenantId: currentUser.tenantId }).sort({ createdAt: -1 }).limit(30),
     ]);
 
     return res.status(200).json({
@@ -132,8 +132,8 @@ export const getInterviewQuestions = async (req: Request, res: Response) => {
       getJobRequirementsFromDev12(interview.jobId, currentUser.tenantId, authHeader),
       getSkillGapsFromDev17(interview.applicationId, currentUser.tenantId, authHeader),
       getCandidateEvaluationFromDev16(interview.applicationId, currentUser.tenantId, authHeader),
-      InterviewQuestion.find({ interviewId }).sort({ createdAt: 1 }),
-      InterviewScorecard.findOne({ interviewId, panelistId: currentUser.id }),
+      InterviewQuestion.find({ interviewId, tenantId: currentUser.tenantId }).sort({ createdAt: 1 }),
+      InterviewScorecard.findOne({ interviewId, panelistId: currentUser.id, tenantId: currentUser.tenantId }),
     ]);
 
     return res.status(200).json({
@@ -221,9 +221,10 @@ export const regenerateInterviewQuestions = async (req: Request, res: Response) 
       }
     }
 
-    await InterviewQuestion.deleteMany({ interviewId });
+    await InterviewQuestion.deleteMany({ interviewId, tenantId: currentUser.tenantId });
     const docsToInsert = finalQuestions.map((q) => ({
       interviewId,
+      tenantId: currentUser.tenantId,
       questionText: q.question_text,
       category: q.category || "Technical",
       targetSkillGap: q.target_skill_gap || null,
@@ -255,6 +256,7 @@ export const editInterviewQuestion = async (req: Request, res: Response) => {
   try {
     const interviewId = String(req.params.id);
     const questionId = String(req.params.questionId);
+    const currentUser = (req as any).user;
     const { questionText } = req.body;
 
     if (!mongoose.Types.ObjectId.isValid(questionId)) {
@@ -265,7 +267,7 @@ export const editInterviewQuestion = async (req: Request, res: Response) => {
     }
 
     const updated = await InterviewQuestion.findOneAndUpdate(
-      { _id: questionId, interviewId },
+      { _id: questionId, interviewId, tenantId: currentUser.tenantId },
       { questionText: questionText.trim(), source: "CUSTOM_EDITED", isEdited: true },
       { new: true }
     );

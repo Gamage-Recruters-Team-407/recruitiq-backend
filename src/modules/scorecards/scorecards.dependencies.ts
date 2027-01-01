@@ -74,7 +74,7 @@ function toStringArray(raw: unknown): string[] {
 // ----------------------------------------------------------------------------
 export const dev21AuthMiddleware = async (
   req: Request,
-  _res: Response,
+  res: Response,
   next: NextFunction
 ) => {
   const authHeader = req.headers.authorization;
@@ -108,9 +108,18 @@ export const dev21AuthMiddleware = async (
       };
       return next();
     }
+    return res.status(401).json({
+      message: "Invalid or expired authentication token.",
+    });
   }
 
-  // Case C: Local testing mock headers fallback
+  // Case C: Local testing mock headers fallback (disabled in production)
+  if (process.env.NODE_ENV === "production") {
+    return res.status(401).json({
+      message: "Authentication required.",
+    });
+  }
+
   (req as any).user = {
     id: getHeader(req.headers["x-mock-user-id"], "panelist-1"),
     name: getHeader(req.headers["x-mock-user-name"], "Kasun Perera"),

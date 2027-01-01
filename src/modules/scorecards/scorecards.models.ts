@@ -130,6 +130,7 @@ export type QuestionSource = "AI_GENERATED" | "BANK_FALLBACK" | "CUSTOM_EDITED";
 
 export interface IInterviewQuestion extends Document {
   interviewId: string;
+  tenantId: string;
   questionText: string;
   category: string;
   targetSkillGap: string | null;
@@ -144,6 +145,7 @@ export interface IInterviewQuestion extends Document {
 const InterviewQuestionSchema = new Schema<IInterviewQuestion>(
   {
     interviewId: { type: String, required: true, index: true },
+    tenantId: { type: String, required: true, default: "tenant-team407-001", index: true },
     questionText: { type: String, required: true },
     category: { type: String, default: "Technical" },
     targetSkillGap: { type: String, default: null },
