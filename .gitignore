@@ -13,3 +13,4 @@ uploads/
 *.pem
 *.key
 recruitiq-setup.cjs
+private_uploads/

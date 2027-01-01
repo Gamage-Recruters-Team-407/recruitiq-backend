@@ -1,0 +1,50 @@
+# DEV-16 Candidate Ranking & Evaluation — Scoring Policy Configuration
+# Authoritative reference: SRS §11.4, §12.7, §29.6 (AI-SPEC-05), Backend Build Plan §4 & Phase 2
+
+scoring_policy_version: "1.0.0"
+schema_version: "1.0.0"
+
+# Reference pillar weights (SRS §11.4 Senior BI & Data Analyst example).
+# Actual requisition weights come from DEV-15 applied_weights_json and must be
+# non-negative integers summing to 100 (BR-004).
+default_pillar_weights:
+  skills: 50
+  experience: 25
+  domain: 15
+  education: 10
+
+# Optional mandatory-skill gap penalty cap (SRS AI-SPEC-05, Decision B7).
+# Missing or poorly formatted CV evidence must never lower the score by itself.
+mandatory_gap_penalty:
+  enabled: true
+  penalty_cap_score: 69.0
+  apply_on_missing_evidence: false
+
+# Stage 1 Cross-Encoder Re-Ranking configuration (AI-SPEC-05).
+reranker:
+  enabled: true
+  model_name: "cross-encoder/ms-marco-MiniLM-L-6-v2"
+  fallback_model_name: "BAAI/bge-reranker-v2-m3"
+  top_k: 25
+  alpha: 0.15
+
+# Deterministic tie-breaking specification (Build Plan Phase 2).
+tiebreak_version: "1.0.0"
+tiebreak_order:
+  - field: composite_compatibility_score
+    direction: desc
+  - field: mandatory_met_count
+    direction: desc
+  - field: readiness_index_score
+    direction: desc
+  - field: rerank_score
+    direction: desc
+  - field: application_id
+    direction: asc
+
+# HITL & resilience safeguards (SRS §12.7, AI-SPEC-05, BR-001).
+safeguards:
+  advisory_only: true
+  allow_terminal_disposition: false
+  llm_timeout_seconds: 15
+  llm_max_retries: 1

@@ -1,0 +1,2418 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "RecruitIQ AI service",
+    "description": "Internal AI Intelligence Service for RecruitIQ. Includes DEV-16 Candidate Ranking & Multi-Criteria Evaluation contracts.",
+    "version": "1.0.0"
+  },
+  "paths": {
+    "/ai/v1/evaluations/generate": {
+      "post": {
+        "tags": [
+          "DEV-16 Candidate Ranking & Evaluation"
+        ],
+        "summary": "Generate structured multi-criteria AI candidate evaluation scorecard",
+        "description": "Internal-only endpoint (service JWT). Synthesizes a grounded, blind-compliant 6-dimension CandidateEvaluation scorecard from upstream DEV-15 SemanticMatchResult, DEV-17 SkillGapReport, DEV-09 ParsedCVSummary, and DEV-06 TenantPolicyConfig with PII stripping, prompt-injection neutralization, evidence validation, bias policy guards, retry-once at temperature 0, and deterministic RULE_FALLBACK (SRS §12.7). Advisory only — never performs hiring dispositions (BR-001).",
+        "operationId": "generateCandidateEvaluation",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EvaluationGenerateRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EvaluationGenerateResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Validation, governance, tenant/job isolation, or pillar weight error.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid internal service JWT.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Caller not authorized for internal AI service route.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Unexpected internal error (referenceId only; no stack trace).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "ServiceJWT": []
+          }
+        ]
+      }
+    },
+    "/internal/v1/jobs/{job_id}/rank": {
+      "post": {
+        "tags": [
+          "DEV-16 Candidate Ranking & Evaluation"
+        ],
+        "summary": "Compute deterministic advisory candidate ranking for a job requisition",
+        "description": "Internal-only endpoint (service JWT). Ranks active applicants for a single tenant-scoped job requisition using DEV-15 composite scores, mandatory skill coverage, configurable penalty cap, top-K cross-encoder reranking, and versioned tie-breaking (AI-SPEC-05). Advisory only (BR-001).",
+        "operationId": "rankJobCandidates",
+        "security": [
+          {
+            "ServiceJWT": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "job_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128,
+              "description": "Target job requisition identifier.",
+              "title": "Job Id"
+            },
+            "description": "Target job requisition identifier."
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RankJobRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RankJobResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Validation, governance, tenant/job isolation, or pillar weight error.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid internal service JWT.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Caller not authorized for internal AI service route.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Unexpected internal error (referenceId only; no stack trace).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/health": {
+      "get": {
+        "summary": "Health",
+        "operationId": "health_health_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "schemas": {
+      "ApiErrorDetail": {
+        "properties": {
+          "code": {
+            "type": "string",
+            "maxLength": 64,
+            "minLength": 1,
+            "title": "Code"
+          },
+          "message": {
+            "type": "string",
+            "maxLength": 1000,
+            "minLength": 1,
+            "title": "Message"
+          },
+          "referenceId": {
+            "type": "string",
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Referenceid"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "code",
+          "message",
+          "referenceId"
+        ],
+        "title": "ApiErrorDetail",
+        "description": "Standard SRS §24.3 error detail payload."
+      },
+      "ApiErrorResponse": {
+        "properties": {
+          "error": {
+            "$ref": "#/components/schemas/ApiErrorDetail"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "error"
+        ],
+        "title": "ApiErrorResponse",
+        "description": "Standard SRS §24.3 error envelope."
+      },
+      "AppliedWeights": {
+        "properties": {
+          "skills": {
+            "type": "integer",
+            "maximum": 100.0,
+            "minimum": 0.0,
+            "title": "Skills"
+          },
+          "experience": {
+            "type": "integer",
+            "maximum": 100.0,
+            "minimum": 0.0,
+            "title": "Experience"
+          },
+          "domain": {
+            "type": "integer",
+            "maximum": 100.0,
+            "minimum": 0.0,
+            "title": "Domain"
+          },
+          "education": {
+            "type": "integer",
+            "maximum": 100.0,
+            "minimum": 0.0,
+            "title": "Education"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "skills",
+          "experience",
+          "domain",
+          "education"
+        ],
+        "title": "AppliedWeights",
+        "description": "Immutable pillar weights used in semantic match calculation (BR-004)."
+      },
+      "CandidateEvaluation": {
+        "properties": {
+          "evaluation_id": {
+            "type": "string",
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Evaluation Id"
+          },
+          "tenant_id": {
+            "type": "string",
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Tenant Id"
+          },
+          "application_id": {
+            "type": "string",
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Application Id"
+          },
+          "match_id": {
+            "type": "string",
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Match Id"
+          },
+          "gap_report_id": {
+            "type": "string",
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Gap Report Id"
+          },
+          "cv_snapshot_id": {
+            "type": "string",
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Cv Snapshot Id"
+          },
+          "requirement_version": {
+            "type": "integer",
+            "minimum": 1.0,
+            "title": "Requirement Version"
+          },
+          "scoring_policy_version": {
+            "type": "string",
+            "maxLength": 64,
+            "minLength": 1,
+            "title": "Scoring Policy Version"
+          },
+          "evaluation_version": {
+            "type": "integer",
+            "minimum": 1.0,
+            "title": "Evaluation Version",
+            "default": 1
+          },
+          "status": {
+            "$ref": "#/components/schemas/EvaluationStatus"
+          },
+          "rank_position": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 1.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Rank Position"
+          },
+          "composite_compatibility_score": {
+            "type": "number",
+            "title": "Composite Compatibility Score"
+          },
+          "match_tier": {
+            "$ref": "#/components/schemas/MatchTier"
+          },
+          "rank_components_json": {
+            "$ref": "#/components/schemas/RankComponents"
+          },
+          "candidate_label": {
+            "type": "string",
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Candidate Label"
+          },
+          "executive_summary": {
+            "type": "string",
+            "maxLength": 3000,
+            "title": "Executive Summary"
+          },
+          "dimension_scores_json": {
+            "items": {
+              "$ref": "#/components/schemas/DimensionScore"
+            },
+            "type": "array",
+            "title": "Dimension Scores Json"
+          },
+          "strengths_json": {
+            "items": {
+              "$ref": "#/components/schemas/StrengthItem"
+            },
+            "type": "array",
+            "maxItems": 5,
+            "title": "Strengths Json"
+          },
+          "risks_and_flags_json": {
+            "$ref": "#/components/schemas/RisksAndFlags"
+          },
+          "proficiency_inferences_json": {
+            "items": {
+              "$ref": "#/components/schemas/ProficiencyInference"
+            },
+            "type": "array",
+            "title": "Proficiency Inferences Json"
+          },
+          "suggested_questions_json": {
+            "items": {
+              "$ref": "#/components/schemas/SuggestedQuestion"
+            },
+            "type": "array",
+            "title": "Suggested Questions Json"
+          },
+          "evaluation_confidence": {
+            "type": "number",
+            "title": "Evaluation Confidence"
+          },
+          "confidence_band": {
+            "$ref": "#/components/schemas/ConfidenceBand"
+          },
+          "low_confidence_alert_flag": {
+            "type": "boolean",
+            "title": "Low Confidence Alert Flag",
+            "default": false
+          },
+          "confidence_reasons": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Confidence Reasons"
+          },
+          "comparative_delta_attributes": {
+            "$ref": "#/components/schemas/ComparativeDeltaAttributes"
+          },
+          "blind_mode_applied": {
+            "type": "boolean",
+            "title": "Blind Mode Applied",
+            "default": false
+          },
+          "blind_policy_version": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 64
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Blind Policy Version"
+          },
+          "prompt_model_version": {
+            "type": "string",
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Prompt Model Version"
+          },
+          "prompt_hash": {
+            "type": "string",
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Prompt Hash"
+          },
+          "reranker_version": {
+            "type": "string",
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Reranker Version"
+          },
+          "schema_version": {
+            "type": "string",
+            "maxLength": 32,
+            "minLength": 1,
+            "title": "Schema Version",
+            "default": "1.0.0"
+          },
+          "human_override_flag": {
+            "type": "boolean",
+            "title": "Human Override Flag",
+            "default": false
+          },
+          "idempotency_key": {
+            "type": "string",
+            "maxLength": 256,
+            "minLength": 1,
+            "title": "Idempotency Key"
+          },
+          "locked_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Locked At"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Created At"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "evaluation_id",
+          "tenant_id",
+          "application_id",
+          "match_id",
+          "gap_report_id",
+          "cv_snapshot_id",
+          "requirement_version",
+          "scoring_policy_version",
+          "status",
+          "composite_compatibility_score",
+          "match_tier",
+          "rank_components_json",
+          "candidate_label",
+          "executive_summary",
+          "evaluation_confidence",
+          "confidence_band",
+          "prompt_model_version",
+          "prompt_hash",
+          "reranker_version",
+          "idempotency_key",
+          "created_at"
+        ],
+        "title": "CandidateEvaluation",
+        "description": "Immutable AI Candidate Evaluation Scorecard (SRS §12.5 + BR-007 exact field names)."
+      },
+      "ComparativeDeltaAttributes": {
+        "properties": {
+          "rank_percentile": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Rank Percentile"
+          },
+          "score_vs_job_median": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Score Vs Job Median"
+          },
+          "score_vs_top_candidate": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Score Vs Top Candidate"
+          },
+          "mandatory_coverage_pct": {
+            "type": "number",
+            "title": "Mandatory Coverage Pct",
+            "default": 0.0
+          },
+          "critical_gap_count": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Critical Gap Count",
+            "default": 0
+          },
+          "moderate_gap_count": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Moderate Gap Count",
+            "default": 0
+          },
+          "minor_gap_count": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Minor Gap Count",
+            "default": 0
+          },
+          "top_differentiators": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Top Differentiators"
+          },
+          "key_tradeoffs": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Key Tradeoffs"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "ComparativeDeltaAttributes",
+        "description": "Comparative metrics feeding DEV-19 side-by-side candidate comparison (AI-SPEC-05)."
+      },
+      "ConfidenceBand": {
+        "type": "string",
+        "enum": [
+          "HIGH",
+          "MEDIUM",
+          "LOW"
+        ],
+        "title": "ConfidenceBand",
+        "description": "Self-reported analytical reliability band (SRS FR-EVL-005, confidence.yaml)."
+      },
+      "DimensionKey": {
+        "type": "string",
+        "enum": [
+          "CORE_TECHNICAL_COMPETENCE",
+          "PRACTICAL_EXPERIENCE_DEPTH",
+          "SENIORITY_LEADERSHIP_FIT",
+          "DOMAIN_INDUSTRY_ALIGNMENT",
+          "ACADEMIC_CERTIFICATION_READINESS",
+          "CAREER_PROGRESSION_CONSISTENCY"
+        ],
+        "title": "DimensionKey",
+        "description": "Six standardized multi-criteria evaluation rubric dimensions (SRS §12.4)."
+      },
+      "DimensionScore": {
+        "properties": {
+          "dimension": {
+            "$ref": "#/components/schemas/DimensionKey"
+          },
+          "score": {
+            "type": "number",
+            "title": "Score"
+          },
+          "scale": {
+            "$ref": "#/components/schemas/ScoreScale",
+            "default": "ZERO_TO_100"
+          },
+          "explanation": {
+            "type": "string",
+            "maxLength": 1000,
+            "minLength": 1,
+            "title": "Explanation"
+          },
+          "evidence_refs": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Evidence Refs"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "dimension",
+          "score",
+          "explanation"
+        ],
+        "title": "DimensionScore",
+        "description": "Single competency dimension rating within the 6-dimension evaluation rubric."
+      },
+      "EngineMode": {
+        "type": "string",
+        "enum": [
+          "SEMANTIC_AI",
+          "RULE_FALLBACK"
+        ],
+        "title": "EngineMode",
+        "description": "Execution mode for semantic matching or evaluation inference (SRS §11.6)."
+      },
+      "EvaluationGenerateRequest": {
+        "properties": {
+          "tenant_id": {
+            "type": "string",
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Tenant Id"
+          },
+          "application_id": {
+            "type": "string",
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Application Id"
+          },
+          "job_id": {
+            "type": "string",
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Job Id"
+          },
+          "match_result": {
+            "$ref": "#/components/schemas/SemanticMatchResult"
+          },
+          "skill_gap_report": {
+            "$ref": "#/components/schemas/SkillGapReport"
+          },
+          "parsed_cv": {
+            "$ref": "#/components/schemas/ParsedCVSummary"
+          },
+          "tenant_policy": {
+            "$ref": "#/components/schemas/TenantPolicyConfig"
+          },
+          "scoring_policy_version": {
+            "type": "string",
+            "maxLength": 64,
+            "minLength": 1,
+            "title": "Scoring Policy Version",
+            "default": "1.0.0"
+          },
+          "evaluation_version": {
+            "type": "integer",
+            "minimum": 1.0,
+            "title": "Evaluation Version",
+            "default": 1
+          },
+          "correlation_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 128
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Correlation Id"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "tenant_id",
+          "application_id",
+          "job_id",
+          "match_result",
+          "skill_gap_report",
+          "parsed_cv",
+          "tenant_policy"
+        ],
+        "title": "EvaluationGenerateRequest",
+        "description": "Internal FastAPI request payload for POST /ai/v1/evaluations/generate."
+      },
+      "EvaluationGenerateResponse": {
+        "properties": {
+          "evaluation": {
+            "$ref": "#/components/schemas/CandidateEvaluation"
+          },
+          "fallback_used": {
+            "type": "boolean",
+            "title": "Fallback Used",
+            "default": false
+          },
+          "warnings": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Warnings"
+          },
+          "processing_ms": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Processing Ms"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "evaluation",
+          "processing_ms"
+        ],
+        "title": "EvaluationGenerateResponse",
+        "description": "Internal FastAPI response payload for POST /ai/v1/evaluations/generate."
+      },
+      "EvaluationStatus": {
+        "type": "string",
+        "enum": [
+          "PENDING",
+          "IN_PROGRESS",
+          "COMPLETED",
+          "FALLBACK_COMPLETED",
+          "OUTDATED_BENCHMARK",
+          "FAILED"
+        ],
+        "title": "EvaluationStatus",
+        "description": "Processing lifecycle status for DEV-16 CandidateEvaluation (SRS §12.5)."
+      },
+      "EvidenceItem": {
+        "properties": {
+          "evidence_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 128,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Evidence Id"
+          },
+          "job_skill": {
+            "type": "string",
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Job Skill"
+          },
+          "match_type": {
+            "$ref": "#/components/schemas/EvidenceMatchType"
+          },
+          "cv_section": {
+            "type": "string",
+            "maxLength": 120,
+            "minLength": 1,
+            "title": "Cv Section"
+          },
+          "verbatim_snippet": {
+            "type": "string",
+            "maxLength": 1000,
+            "minLength": 1,
+            "title": "Verbatim Snippet"
+          },
+          "similarity_score": {
+            "anyOf": [
+              {
+                "type": "number",
+                "maximum": 1.0,
+                "minimum": 0.0
+              },
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Similarity Score"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "job_skill",
+          "match_type",
+          "cv_section",
+          "verbatim_snippet"
+        ],
+        "title": "EvidenceItem",
+        "description": "Matched skill evidence snippet grounded verbatim in the candidate CV snapshot."
+      },
+      "EvidenceMatchType": {
+        "type": "string",
+        "enum": [
+          "EXACT",
+          "SEMANTIC",
+          "PARTIAL"
+        ],
+        "title": "EvidenceMatchType",
+        "description": "Classification of a matched skill evidence snippet (SRS §11.6)."
+      },
+      "EvidenceStatus": {
+        "type": "string",
+        "enum": [
+          "VERIFIED_IN_CV",
+          "NOT_EVIDENCED_IN_CV",
+          "CONFIRMED_MISSING"
+        ],
+        "title": "EvidenceStatus",
+        "description": "Evidential basis for a skill proficiency inference (Build Plan Phase 3)."
+      },
+      "GapSeverityTier": {
+        "type": "string",
+        "enum": [
+          "CRITICAL",
+          "MODERATE",
+          "MINOR"
+        ],
+        "title": "GapSeverityTier",
+        "description": "Severity tier for skill gaps and evaluation risks (SRS §13.5)."
+      },
+      "GapStatus": {
+        "type": "string",
+        "enum": [
+          "FULLY_MET",
+          "TRANSFERABLE_ADJACENT",
+          "PROFICIENCY_DEFICIT",
+          "MISSING"
+        ],
+        "title": "GapStatus",
+        "description": "Diagnostic state for a single skill in DEV-17 SkillGapItem (SRS §13.5)."
+      },
+      "HTTPValidationError": {
+        "properties": {
+          "detail": {
+            "items": {
+              "$ref": "#/components/schemas/ValidationError"
+            },
+            "type": "array",
+            "title": "Detail"
+          }
+        },
+        "type": "object",
+        "title": "HTTPValidationError"
+      },
+      "MatchStatus": {
+        "type": "string",
+        "enum": [
+          "PENDING",
+          "IN_PROGRESS",
+          "COMPLETED",
+          "FALLBACK_COMPLETED",
+          "OUTDATED_BENCHMARK",
+          "FAILED"
+        ],
+        "title": "MatchStatus",
+        "description": "Processing lifecycle status for DEV-15 SemanticMatchResult (SRS §11.5)."
+      },
+      "MatchTier": {
+        "type": "string",
+        "enum": [
+          "STRONG_FIT",
+          "GOOD_FIT",
+          "PARTIAL_FIT",
+          "LOW_FIT"
+        ],
+        "title": "MatchTier",
+        "description": "Candidate compatibility tier derived from configurable cut-offs (tiers.yaml)."
+      },
+      "ModelRegistryConfig": {
+        "properties": {
+          "llm_provider": {
+            "type": "string",
+            "maxLength": 64,
+            "minLength": 1,
+            "title": "Llm Provider"
+          },
+          "llm_model_version": {
+            "type": "string",
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Llm Model Version"
+          },
+          "reranker_model_version": {
+            "type": "string",
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Reranker Model Version"
+          },
+          "prompt_template_version": {
+            "type": "string",
+            "maxLength": 64,
+            "minLength": 1,
+            "title": "Prompt Template Version"
+          },
+          "kill_switch_active": {
+            "type": "boolean",
+            "title": "Kill Switch Active",
+            "default": false
+          },
+          "ranking_enabled": {
+            "type": "boolean",
+            "title": "Ranking Enabled",
+            "default": true
+          },
+          "evaluation_enabled": {
+            "type": "boolean",
+            "title": "Evaluation Enabled",
+            "default": true
+          },
+          "zero_retention_approved": {
+            "type": "boolean",
+            "title": "Zero Retention Approved",
+            "default": false
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "llm_provider",
+          "llm_model_version",
+          "reranker_model_version",
+          "prompt_template_version"
+        ],
+        "title": "ModelRegistryConfig",
+        "description": "Upstream DEV-06 AI model registry & kill-switch configuration."
+      },
+      "ParsedCVSummary": {
+        "properties": {
+          "cv_snapshot_id": {
+            "type": "string",
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Cv Snapshot Id"
+          },
+          "tenant_id": {
+            "type": "string",
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Tenant Id"
+          },
+          "candidate_id": {
+            "type": "string",
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Candidate Id"
+          },
+          "candidate_name": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 200
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Candidate Name"
+          },
+          "candidate_pronouns": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 64
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Candidate Pronouns"
+          },
+          "word_count": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Word Count"
+          },
+          "parse_completeness": {
+            "anyOf": [
+              {
+                "type": "number",
+                "maximum": 1.0,
+                "minimum": 0.0
+              },
+              {
+                "type": "string"
+              }
+            ],
+            "title": "Parse Completeness"
+          },
+          "ocr_noise_ratio": {
+            "anyOf": [
+              {
+                "type": "number",
+                "maximum": 1.0,
+                "minimum": 0.0
+              },
+              {
+                "type": "string"
+              }
+            ],
+            "title": "Ocr Noise Ratio",
+            "default": "0.000"
+          },
+          "taxonomy_match_coverage": {
+            "anyOf": [
+              {
+                "type": "number",
+                "maximum": 1.0,
+                "minimum": 0.0
+              },
+              {
+                "type": "string"
+              }
+            ],
+            "title": "Taxonomy Match Coverage",
+            "default": "1.000"
+          },
+          "raw_text_sections": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object",
+            "title": "Raw Text Sections"
+          },
+          "canonical_skills": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Canonical Skills"
+          },
+          "keyword_only_skills": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Keyword Only Skills"
+          },
+          "total_experience_years": {
+            "anyOf": [
+              {
+                "type": "number",
+                "maximum": 60.0,
+                "minimum": 0.0
+              },
+              {
+                "type": "string"
+              }
+            ],
+            "title": "Total Experience Years",
+            "default": "0.0"
+          },
+          "education_entries": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "type": "array",
+            "title": "Education Entries"
+          },
+          "certifications": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Certifications"
+          },
+          "employment_timeline": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "type": "array",
+            "title": "Employment Timeline"
+          },
+          "parsed_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Parsed At"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "cv_snapshot_id",
+          "tenant_id",
+          "candidate_id",
+          "word_count",
+          "parse_completeness",
+          "parsed_at"
+        ],
+        "title": "ParsedCVSummary",
+        "description": "Upstream DEV-09 / MOD-002 verified parsed CV snapshot summary."
+      },
+      "ProficiencyInference": {
+        "properties": {
+          "skill_id": {
+            "type": "string",
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Skill Id"
+          },
+          "skill_name": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 200,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Skill Name"
+          },
+          "target_level": {
+            "$ref": "#/components/schemas/ProficiencyLevel"
+          },
+          "inferred_level": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ProficiencyLevel"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "recency_tag": {
+            "type": "string",
+            "maxLength": 64,
+            "minLength": 1,
+            "title": "Recency Tag"
+          },
+          "evidence_status": {
+            "$ref": "#/components/schemas/EvidenceStatus"
+          },
+          "justification": {
+            "type": "string",
+            "maxLength": 1000,
+            "minLength": 1,
+            "title": "Justification"
+          },
+          "confidence": {
+            "$ref": "#/components/schemas/ConfidenceBand"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "skill_id",
+          "target_level",
+          "recency_tag",
+          "evidence_status",
+          "justification",
+          "confidence"
+        ],
+        "title": "ProficiencyInference",
+        "description": "Contextual per-skill proficiency depth inference (SRS FR-EVL-003)."
+      },
+      "ProficiencyLevel": {
+        "type": "string",
+        "enum": [
+          "BEGINNER_FAMILIAR",
+          "INTERMEDIATE_WORKING",
+          "ADVANCED_PROFICIENT",
+          "EXPERT_LEAD"
+        ],
+        "title": "ProficiencyLevel",
+        "description": "Contextual skill proficiency depth classification (SRS FR-EVL-003)."
+      },
+      "QuestionStatus": {
+        "type": "string",
+        "enum": [
+          "SUGGESTED",
+          "ADOPTED",
+          "EDITED",
+          "DISMISSED"
+        ],
+        "title": "QuestionStatus",
+        "description": "Workflow status of an AI-suggested interview probe question (SRS FR-EVL-004)."
+      },
+      "RampUpEstimate": {
+        "type": "string",
+        "enum": [
+          "SHORT",
+          "MEDIUM",
+          "LONG"
+        ],
+        "title": "RampUpEstimate",
+        "description": "Estimated post-hire upskilling ramp-up window (SRS §13.5)."
+      },
+      "RankComponents": {
+        "properties": {
+          "semantic_composite_score": {
+            "type": "number",
+            "title": "Semantic Composite Score"
+          },
+          "mandatory_coverage_ratio": {
+            "type": "number",
+            "title": "Mandatory Coverage Ratio"
+          },
+          "readiness_index_score": {
+            "type": "number",
+            "title": "Readiness Index Score"
+          },
+          "proficiency_depth_score": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Proficiency Depth Score"
+          },
+          "rerank_score": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Rerank Score"
+          },
+          "rerank_alpha": {
+            "type": "number",
+            "title": "Rerank Alpha",
+            "default": 0.15
+          },
+          "penalty_cap_applied": {
+            "type": "boolean",
+            "title": "Penalty Cap Applied",
+            "default": false
+          },
+          "penalty_cap_value": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Penalty Cap Value"
+          },
+          "tiebreak_version": {
+            "type": "string",
+            "maxLength": 32,
+            "minLength": 1,
+            "title": "Tiebreak Version",
+            "default": "1.0.0"
+          },
+          "tiebreak_keys": {
+            "items": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "number"
+                }
+              ]
+            },
+            "type": "array",
+            "title": "Tiebreak Keys"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "semantic_composite_score",
+          "mandatory_coverage_ratio",
+          "readiness_index_score"
+        ],
+        "title": "RankComponents",
+        "description": "Transparent decomposition of deterministic ranking inputs & tie-break keys."
+      },
+      "RankJobRequest": {
+        "properties": {
+          "tenant_id": {
+            "type": "string",
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Tenant Id"
+          },
+          "requirement_version": {
+            "type": "integer",
+            "minimum": 1.0,
+            "title": "Requirement Version"
+          },
+          "scoring_policy_version": {
+            "type": "string",
+            "maxLength": 64,
+            "minLength": 1,
+            "title": "Scoring Policy Version",
+            "default": "1.0.0"
+          },
+          "match_results": {
+            "items": {
+              "$ref": "#/components/schemas/SemanticMatchResult"
+            },
+            "type": "array",
+            "title": "Match Results"
+          },
+          "skill_gap_reports": {
+            "items": {
+              "$ref": "#/components/schemas/SkillGapReport"
+            },
+            "type": "array",
+            "title": "Skill Gap Reports"
+          },
+          "tenant_policy": {
+            "$ref": "#/components/schemas/TenantPolicyConfig"
+          },
+          "top_k_rerank": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 500.0,
+                "minimum": 1.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Top K Rerank"
+          },
+          "correlation_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 128
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Correlation Id"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "tenant_id",
+          "requirement_version",
+          "tenant_policy"
+        ],
+        "title": "RankJobRequest",
+        "description": "Internal FastAPI request payload for POST /internal/v1/jobs/{job_id}/rank."
+      },
+      "RankJobResponse": {
+        "properties": {
+          "leaderboard": {
+            "$ref": "#/components/schemas/RankedLeaderboard"
+          },
+          "reranker_applied": {
+            "type": "boolean",
+            "title": "Reranker Applied",
+            "default": false
+          },
+          "processing_ms": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Processing Ms"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "leaderboard",
+          "processing_ms"
+        ],
+        "title": "RankJobResponse",
+        "description": "Internal FastAPI response payload for POST /internal/v1/jobs/{job_id}/rank."
+      },
+      "RankedCandidate": {
+        "properties": {
+          "rank_position": {
+            "type": "integer",
+            "minimum": 1.0,
+            "title": "Rank Position"
+          },
+          "evaluation_id": {
+            "type": "string",
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Evaluation Id"
+          },
+          "application_id": {
+            "type": "string",
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Application Id"
+          },
+          "candidate_label": {
+            "type": "string",
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Candidate Label"
+          },
+          "composite_compatibility_score": {
+            "type": "number",
+            "title": "Composite Compatibility Score"
+          },
+          "match_tier": {
+            "$ref": "#/components/schemas/MatchTier"
+          },
+          "readiness_index_score": {
+            "type": "number",
+            "title": "Readiness Index Score"
+          },
+          "readiness_tier": {
+            "$ref": "#/components/schemas/ReadinessTier"
+          },
+          "mandatory_met_count": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Mandatory Met Count"
+          },
+          "mandatory_total_count": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Mandatory Total Count"
+          },
+          "critical_cnt": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Critical Cnt"
+          },
+          "moderate_cnt": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Moderate Cnt"
+          },
+          "minor_cnt": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Minor Cnt"
+          },
+          "evaluation_confidence": {
+            "type": "number",
+            "title": "Evaluation Confidence"
+          },
+          "confidence_band": {
+            "$ref": "#/components/schemas/ConfidenceBand"
+          },
+          "low_confidence_alert_flag": {
+            "type": "boolean",
+            "title": "Low Confidence Alert Flag",
+            "default": false
+          },
+          "status": {
+            "$ref": "#/components/schemas/EvaluationStatus"
+          },
+          "human_override_flag": {
+            "type": "boolean",
+            "title": "Human Override Flag",
+            "default": false
+          },
+          "blind_mode_applied": {
+            "type": "boolean",
+            "title": "Blind Mode Applied",
+            "default": false
+          },
+          "rank_components_json": {
+            "$ref": "#/components/schemas/RankComponents"
+          },
+          "comparative_delta_attributes": {
+            "$ref": "#/components/schemas/ComparativeDeltaAttributes"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "rank_position",
+          "evaluation_id",
+          "application_id",
+          "candidate_label",
+          "composite_compatibility_score",
+          "match_tier",
+          "readiness_index_score",
+          "readiness_tier",
+          "mandatory_met_count",
+          "mandatory_total_count",
+          "critical_cnt",
+          "moderate_cnt",
+          "minor_cnt",
+          "evaluation_confidence",
+          "confidence_band",
+          "status",
+          "rank_components_json"
+        ],
+        "title": "RankedCandidate",
+        "description": "Single entry in a job requisition's advisory ranked candidate leaderboard."
+      },
+      "RankedLeaderboard": {
+        "properties": {
+          "tenant_id": {
+            "type": "string",
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Tenant Id"
+          },
+          "job_id": {
+            "type": "string",
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Job Id"
+          },
+          "requirement_version": {
+            "type": "integer",
+            "minimum": 1.0,
+            "title": "Requirement Version"
+          },
+          "scoring_policy_version": {
+            "type": "string",
+            "maxLength": 64,
+            "minLength": 1,
+            "title": "Scoring Policy Version"
+          },
+          "reranker_version": {
+            "type": "string",
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Reranker Version"
+          },
+          "tiebreak_version": {
+            "type": "string",
+            "maxLength": 32,
+            "minLength": 1,
+            "title": "Tiebreak Version",
+            "default": "1.0.0"
+          },
+          "blind_mode_applied": {
+            "type": "boolean",
+            "title": "Blind Mode Applied",
+            "default": false
+          },
+          "total_candidates": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Total Candidates"
+          },
+          "ranked_candidates": {
+            "items": {
+              "$ref": "#/components/schemas/RankedCandidate"
+            },
+            "type": "array",
+            "title": "Ranked Candidates"
+          },
+          "computed_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Computed At"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "tenant_id",
+          "job_id",
+          "requirement_version",
+          "scoring_policy_version",
+          "reranker_version",
+          "total_candidates",
+          "computed_at"
+        ],
+        "title": "RankedLeaderboard",
+        "description": "Versioned advisory candidate leaderboard for a single tenant job requisition."
+      },
+      "ReadinessTier": {
+        "type": "string",
+        "enum": [
+          "ROLE_READY",
+          "NEAR_READY_TRAINABLE",
+          "DEVELOPING_FIT",
+          "SIGNIFICANT_GAP"
+        ],
+        "title": "ReadinessTier",
+        "description": "Skill gap readiness tier from DEV-17 SkillGapReport (SRS §13.5)."
+      },
+      "RiskItem": {
+        "properties": {
+          "text": {
+            "type": "string",
+            "maxLength": 500,
+            "minLength": 1,
+            "title": "Text"
+          },
+          "severity": {
+            "$ref": "#/components/schemas/GapSeverityTier",
+            "default": "MODERATE"
+          },
+          "evidence_refs": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Evidence Refs"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "text"
+        ],
+        "title": "RiskItem",
+        "description": "Objective qualification risk or alignment gap (SRS FR-EVL-002)."
+      },
+      "RisksAndFlags": {
+        "properties": {
+          "risks": {
+            "items": {
+              "$ref": "#/components/schemas/RiskItem"
+            },
+            "type": "array",
+            "title": "Risks"
+          },
+          "verification_flags": {
+            "items": {
+              "$ref": "#/components/schemas/VerificationFlag"
+            },
+            "type": "array",
+            "title": "Verification Flags"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "RisksAndFlags",
+        "description": "Grouped objective alignment risks and neutral verification flags."
+      },
+      "ScoreScale": {
+        "type": "string",
+        "enum": [
+          "ZERO_TO_100",
+          "ONE_TO_FIVE"
+        ],
+        "title": "ScoreScale",
+        "description": "Configurable rubric score display scale (SRS FR-EVL-001, Decision B6)."
+      },
+      "SemanticMatchResult": {
+        "properties": {
+          "match_id": {
+            "type": "string",
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Match Id"
+          },
+          "tenant_id": {
+            "type": "string",
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Tenant Id"
+          },
+          "application_id": {
+            "type": "string",
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Application Id"
+          },
+          "job_id": {
+            "type": "string",
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Job Id"
+          },
+          "requirement_version": {
+            "type": "integer",
+            "minimum": 1.0,
+            "title": "Requirement Version"
+          },
+          "cv_snapshot_id": {
+            "type": "string",
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Cv Snapshot Id"
+          },
+          "composite_score": {
+            "anyOf": [
+              {
+                "type": "number",
+                "maximum": 100.0,
+                "minimum": 0.0
+              },
+              {
+                "type": "string"
+              }
+            ],
+            "title": "Composite Score"
+          },
+          "match_tier": {
+            "$ref": "#/components/schemas/MatchTier"
+          },
+          "score_skills": {
+            "anyOf": [
+              {
+                "type": "number",
+                "maximum": 100.0,
+                "minimum": 0.0
+              },
+              {
+                "type": "string"
+              }
+            ],
+            "title": "Score Skills"
+          },
+          "score_exp": {
+            "anyOf": [
+              {
+                "type": "number",
+                "maximum": 100.0,
+                "minimum": 0.0
+              },
+              {
+                "type": "string"
+              }
+            ],
+            "title": "Score Exp"
+          },
+          "score_domain": {
+            "anyOf": [
+              {
+                "type": "number",
+                "maximum": 100.0,
+                "minimum": 0.0
+              },
+              {
+                "type": "string"
+              }
+            ],
+            "title": "Score Domain"
+          },
+          "score_edu": {
+            "anyOf": [
+              {
+                "type": "number",
+                "maximum": 100.0,
+                "minimum": 0.0
+              },
+              {
+                "type": "string"
+              }
+            ],
+            "title": "Score Edu"
+          },
+          "applied_weights_json": {
+            "$ref": "#/components/schemas/AppliedWeights"
+          },
+          "semantic_cosine_score": {
+            "anyOf": [
+              {
+                "type": "number",
+                "maximum": 1.0,
+                "minimum": 0.0
+              },
+              {
+                "type": "string"
+              }
+            ],
+            "title": "Semantic Cosine Score"
+          },
+          "mandatory_met_count": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Mandatory Met Count"
+          },
+          "mandatory_total_count": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Mandatory Total Count"
+          },
+          "confidence_score": {
+            "anyOf": [
+              {
+                "type": "number",
+                "maximum": 1.0,
+                "minimum": 0.0
+              },
+              {
+                "type": "string"
+              }
+            ],
+            "title": "Confidence Score"
+          },
+          "evidence_items_json": {
+            "items": {
+              "$ref": "#/components/schemas/EvidenceItem"
+            },
+            "type": "array",
+            "title": "Evidence Items Json"
+          },
+          "model_version": {
+            "type": "string",
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Model Version"
+          },
+          "engine_mode": {
+            "$ref": "#/components/schemas/EngineMode"
+          },
+          "match_status": {
+            "$ref": "#/components/schemas/MatchStatus"
+          },
+          "computed_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Computed At"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "match_id",
+          "tenant_id",
+          "application_id",
+          "job_id",
+          "requirement_version",
+          "cv_snapshot_id",
+          "composite_score",
+          "match_tier",
+          "score_skills",
+          "score_exp",
+          "score_domain",
+          "score_edu",
+          "applied_weights_json",
+          "semantic_cosine_score",
+          "mandatory_met_count",
+          "mandatory_total_count",
+          "confidence_score",
+          "model_version",
+          "engine_mode",
+          "match_status",
+          "computed_at"
+        ],
+        "title": "SemanticMatchResult",
+        "description": "Upstream DEV-15 semantic matching output (SRS §11.6 exact field names)."
+      },
+      "SkillGapItem": {
+        "properties": {
+          "gap_item_id": {
+            "type": "string",
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Gap Item Id"
+          },
+          "canonical_skill_id": {
+            "type": "string",
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Canonical Skill Id"
+          },
+          "skill_name": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 200,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Skill Name"
+          },
+          "is_mandatory": {
+            "type": "boolean",
+            "title": "Is Mandatory",
+            "default": false
+          },
+          "gap_status": {
+            "$ref": "#/components/schemas/GapStatus"
+          },
+          "target_level": {
+            "$ref": "#/components/schemas/ProficiencyLevel"
+          },
+          "actual_level": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ProficiencyLevel"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "severity_tier": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/GapSeverityTier"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "ramp_up_est": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RampUpEstimate"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "transferable_from_skill": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 200
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Transferable From Skill"
+          },
+          "upskilling_plan_json": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Upskilling Plan Json"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "gap_item_id",
+          "canonical_skill_id",
+          "gap_status",
+          "target_level"
+        ],
+        "title": "SkillGapItem",
+        "description": "Individual skill gap line item linked to a SkillGapReport (SRS §13.5)."
+      },
+      "SkillGapReport": {
+        "properties": {
+          "gap_report_id": {
+            "type": "string",
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Gap Report Id"
+          },
+          "tenant_id": {
+            "type": "string",
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Tenant Id"
+          },
+          "application_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 128,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Application Id"
+          },
+          "candidate_id": {
+            "type": "string",
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Candidate Id"
+          },
+          "job_id": {
+            "type": "string",
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Job Id"
+          },
+          "requirement_version": {
+            "type": "integer",
+            "minimum": 1.0,
+            "title": "Requirement Version"
+          },
+          "readiness_index_score": {
+            "anyOf": [
+              {
+                "type": "number",
+                "maximum": 100.0,
+                "minimum": 0.0
+              },
+              {
+                "type": "string"
+              }
+            ],
+            "title": "Readiness Index Score"
+          },
+          "readiness_tier": {
+            "$ref": "#/components/schemas/ReadinessTier"
+          },
+          "mandatory_coverage_pct": {
+            "anyOf": [
+              {
+                "type": "number",
+                "maximum": 100.0,
+                "minimum": 0.0
+              },
+              {
+                "type": "string"
+              }
+            ],
+            "title": "Mandatory Coverage Pct"
+          },
+          "critical_cnt": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Critical Cnt"
+          },
+          "moderate_cnt": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Moderate Cnt"
+          },
+          "minor_cnt": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Minor Cnt"
+          },
+          "candidate_visible_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Candidate Visible At"
+          },
+          "gap_items": {
+            "items": {
+              "$ref": "#/components/schemas/SkillGapItem"
+            },
+            "type": "array",
+            "title": "Gap Items"
+          },
+          "computed_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Computed At"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "gap_report_id",
+          "tenant_id",
+          "candidate_id",
+          "job_id",
+          "requirement_version",
+          "readiness_index_score",
+          "readiness_tier",
+          "mandatory_coverage_pct",
+          "critical_cnt",
+          "moderate_cnt",
+          "minor_cnt",
+          "computed_at"
+        ],
+        "title": "SkillGapReport",
+        "description": "Upstream DEV-17 skill gap diagnostic report (SRS §13.5 exact field names)."
+      },
+      "StrengthItem": {
+        "properties": {
+          "text": {
+            "type": "string",
+            "maxLength": 500,
+            "minLength": 1,
+            "title": "Text"
+          },
+          "evidence_refs": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Evidence Refs"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "text"
+        ],
+        "title": "StrengthItem",
+        "description": "Verified candidate strength grounded in CV snapshot evidence (SRS FR-EVL-002)."
+      },
+      "SuggestedQuestion": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Id"
+          },
+          "question": {
+            "type": "string",
+            "maxLength": 1000,
+            "minLength": 1,
+            "title": "Question"
+          },
+          "target_skill": {
+            "type": "string",
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Target Skill"
+          },
+          "rationale": {
+            "type": "string",
+            "maxLength": 500,
+            "minLength": 1,
+            "title": "Rationale"
+          },
+          "strong_answer_indicators": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Strong Answer Indicators"
+          },
+          "status": {
+            "$ref": "#/components/schemas/QuestionStatus",
+            "default": "SUGGESTED"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "id",
+          "question",
+          "target_skill",
+          "rationale"
+        ],
+        "title": "SuggestedQuestion",
+        "description": "Role-specific interview probe question paired with answer indicators (SRS FR-EVL-004)."
+      },
+      "TenantPolicyConfig": {
+        "properties": {
+          "tenant_id": {
+            "type": "string",
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Tenant Id"
+          },
+          "policy_version": {
+            "type": "string",
+            "maxLength": 64,
+            "minLength": 1,
+            "title": "Policy Version"
+          },
+          "blind_mode_enabled": {
+            "type": "boolean",
+            "title": "Blind Mode Enabled",
+            "default": false
+          },
+          "blind_policy_version": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 64
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Blind Policy Version"
+          },
+          "unmask_stage": {
+            "type": "string",
+            "maxLength": 64,
+            "minLength": 1,
+            "title": "Unmask Stage",
+            "default": "SHORTLISTED"
+          },
+          "strict_academic_anonymization": {
+            "type": "boolean",
+            "title": "Strict Academic Anonymization",
+            "default": false
+          },
+          "confidence_alert_threshold": {
+            "anyOf": [
+              {
+                "type": "number",
+                "maximum": 1.0,
+                "minimum": 0.0
+              },
+              {
+                "type": "string"
+              }
+            ],
+            "title": "Confidence Alert Threshold",
+            "default": "0.700"
+          },
+          "dimension_score_scale": {
+            "$ref": "#/components/schemas/ScoreScale",
+            "default": "ZERO_TO_100"
+          },
+          "mandatory_penalty_cap_enabled": {
+            "type": "boolean",
+            "title": "Mandatory Penalty Cap Enabled",
+            "default": true
+          },
+          "mandatory_penalty_cap_score": {
+            "anyOf": [
+              {
+                "type": "number",
+                "maximum": 100.0,
+                "minimum": 0.0
+              },
+              {
+                "type": "string"
+              }
+            ],
+            "title": "Mandatory Penalty Cap Score",
+            "default": "69.00"
+          },
+          "interview_questions_enabled": {
+            "type": "boolean",
+            "title": "Interview Questions Enabled",
+            "default": true
+          },
+          "hiring_manager_override_allowed": {
+            "type": "boolean",
+            "title": "Hiring Manager Override Allowed",
+            "default": true
+          },
+          "model_registry": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ModelRegistryConfig"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "tenant_id",
+          "policy_version"
+        ],
+        "title": "TenantPolicyConfig",
+        "description": "Upstream DEV-06 tenant governance policy for blind mode, thresholds & rubric."
+      },
+      "ValidationError": {
+        "properties": {
+          "loc": {
+            "items": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "integer"
+                }
+              ]
+            },
+            "type": "array",
+            "title": "Location"
+          },
+          "msg": {
+            "type": "string",
+            "title": "Message"
+          },
+          "type": {
+            "type": "string",
+            "title": "Error Type"
+          },
+          "input": {
+            "title": "Input"
+          },
+          "ctx": {
+            "type": "object",
+            "title": "Context"
+          }
+        },
+        "type": "object",
+        "required": [
+          "loc",
+          "msg",
+          "type"
+        ],
+        "title": "ValidationError"
+      },
+      "VerificationFlag": {
+        "properties": {
+          "flag_type": {
+            "type": "string",
+            "maxLength": 100,
+            "minLength": 1,
+            "title": "Flag Type"
+          },
+          "text": {
+            "type": "string",
+            "maxLength": 500,
+            "minLength": 1,
+            "title": "Text"
+          },
+          "evidence_refs": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Evidence Refs"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "flag_type",
+          "text"
+        ],
+        "title": "VerificationFlag",
+        "description": "Neutral factual ambiguity requiring human screening clarification (SRS FR-EVL-002)."
+      }
+    },
+    "securitySchemes": {
+      "ServiceJWT": {
+        "type": "http",
+        "description": "Internal HS256 Service-to-Service Bearer JWT (token_type='service', iss in {'recruitiq-backend','recruitiq-ai-worker'}, aud='recruitiq-ai-service'). Human user JWTs are rejected.",
+        "scheme": "bearer",
+        "bearerFormat": "JWT"
+      }
+    }
+  }
+}
