@@ -4,6 +4,7 @@ import cors from "cors";
 import express, { NextFunction, Request, Response } from "express";
 import helmet from "helmet";
 import { errorHandler } from "./middlewares/error.middleware";
+import { internalEvaluationsRouter } from "./modules/evaluations/evaluations.routes";
 import { JobServiceError } from "./modules/jobs/jobs.service";
 import router from "./routes";
 
@@ -25,6 +26,7 @@ app.use(express.json({ limit: "1mb" }));
 app.use("/uploads", express.static(path.resolve(process.cwd(), "uploads")));
 
 app.use("/api", router);
+app.use("/internal", internalEvaluationsRouter);
 
 app.use((err: unknown, req: Request, res: Response, next: NextFunction) => {
   if (err instanceof JobServiceError) {

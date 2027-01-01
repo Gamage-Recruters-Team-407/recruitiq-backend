@@ -456,6 +456,19 @@ export class JobRequisitionVersionRepository {
     });
   }
 
+  async findById(id: string): Promise<JobRequisitionVersionDocument | null> {
+    if (!mongoose.isValidObjectId(id)) return null;
+    return JobRequisitionVersionModel.findById(id).exec();
+  }
+
+  async findByIdAndTenant(
+    id: string,
+    tenantId: string
+  ): Promise<JobRequisitionVersionDocument | null> {
+    if (!mongoose.isValidObjectId(id)) return null;
+    return JobRequisitionVersionModel.findOne({ _id: id, tenantId }).exec();
+  }
+
   async findByJobId(
     jobId: string,
     tenantId: string

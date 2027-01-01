@@ -36,6 +36,12 @@ if str(_AI_SERVICE_ROOT) not in sys.path:
     sys.path.insert(0, str(_AI_SERVICE_ROOT))
 
 from app.main import app  # noqa: E402
+from app.modules.candidate_ranking.auth import (  # noqa: E402
+    EXPECTED_AI_SERVICE_AUDIENCE,
+    ServiceAuthConfigurationError,
+    mint_service_jwt,
+    resolve_service_jwt_secret,
+)
 from app.modules.candidate_ranking.adapters.mock import (  # noqa: E402
     AdapterMode,
     FakeLLMAdapter,
@@ -127,6 +133,7 @@ def _invoke_fastapi(
     method: str,
     path: str,
     json_body: dict[str, Any] | None = None,
+    extra_headers: dict[str, str] | None = None,
 ) -> tuple[int, dict[str, Any]]:
     """Invoke FastAPI via `TestClient` when `httpx` is available, or ASGI fallback."""
     try:
@@ -134,16 +141,21 @@ def _invoke_fastapi(
         from fastapi.testclient import TestClient
 
         with TestClient(app) as client:
-            response = client.request(method, path, json=json_body)
+            response = client.request(
+                method, path, json=json_body, headers=extra_headers or {}
+            )
             return response.status_code, response.json()
     except (ImportError, RuntimeError):
         body_bytes = (
             json.dumps(json_body).encode("utf-8") if json_body is not None else b""
         )
-        headers = [(b"host", b"testserver")]
+        headers: list[tuple[bytes, bytes]] = [(b"host", b"testserver")]
         if json_body is not None:
             headers.append((b"content-type", b"application/json"))
             headers.append((b"content-length", str(len(body_bytes)).encode("ascii")))
+        if extra_headers:
+            for key, value in extra_headers.items():
+                headers.append((key.lower().encode("ascii"), value.encode("ascii")))
 
         scope = {
             "type": "http",
@@ -980,12 +992,29 @@ class TestFastAPIContractAndOpenAPI(unittest.TestCase):
         self.assertEqual(ce_props["composite_compatibility_score"]["type"], "number")
         self.assertEqual(ce_props["evaluation_confidence"]["type"], "number")
 
+        # Internal ServiceJWT security scheme applied to internal routes, omitted on /health
+        self.assertIn("ServiceJWT", saved["components"]["securitySchemes"])
+        self.assertIn(
+            {"ServiceJWT": []},
+            saved["paths"]["/ai/v1/evaluations/generate"]["post"].get("security", []),
+        )
+        self.assertIn(
+            {"ServiceJWT": []},
+            saved["paths"]["/internal/v1/jobs/{job_id}/rank"]["post"].get("security", []),
+        )
+        self.assertNotIn("security", saved["paths"]["/health"]["get"])
+
     def test_health_endpoint(self) -> None:
         status_code, body = _invoke_fastapi("GET", "/health")
         self.assertEqual(status_code, 200)
         self.assertEqual(body, {"status": "ok", "service": "recruitiq-ai"})
 
-    def test_phase1_stub_routes_return_501_srs_error_envelope(self) -> None:
+    def test_phase1_stub_routes_enforce_service_jwt_and_return_501_srs_error_envelope(
+        self,
+    ) -> None:
+        import os
+        from unittest.mock import patch
+
         dataset = get_fixture_dataset(seed=DEFAULT_SEED)
         c1042 = dataset.get_scenario("c_1042")
         acme_policy = dataset.tenant_policies["tenant-acme-001"]
@@ -1002,21 +1031,6 @@ class TestFastAPIContractAndOpenAPI(unittest.TestCase):
             correlation_id="corr-qa-gen-001",
         ).model_dump(mode="json")
 
-        status_code, body = _invoke_fastapi(
-            "POST", "/ai/v1/evaluations/generate", json_body=gen_payload
-        )
-        self.assertEqual(status_code, 501)
-        self.assertEqual(body["error"]["code"], "NOT_IMPLEMENTED_PHASE_1")
-        self.assertEqual(body["error"]["referenceId"], "corr-qa-gen-001")
-
-        # Cross-tenant payload must fail FastAPI Pydantic validation with 422
-        bad_gen_payload = dict(gen_payload)
-        bad_gen_payload["tenant_policy"] = medcore_policy.model_dump(mode="json")
-        bad_status, _ = _invoke_fastapi(
-            "POST", "/ai/v1/evaluations/generate", json_body=bad_gen_payload
-        )
-        self.assertEqual(bad_status, 422)
-
         rank_payload = RankJobRequest(
             tenant_id=c1042.tenant_id,
             requirement_version=1,
@@ -1026,19 +1040,130 @@ class TestFastAPIContractAndOpenAPI(unittest.TestCase):
             correlation_id="corr-qa-rank-001",
         ).model_dump(mode="json")
 
-        rank_status, rank_body = _invoke_fastapi(
-            "POST", "/internal/v1/jobs/job-bi-001/rank", json_body=rank_payload
+        # 1. Missing Authorization header -> 401 SRS §24.3 envelope on both routes
+        for route, payload in (
+            ("/ai/v1/evaluations/generate", gen_payload),
+            ("/internal/v1/jobs/job-bi-001/rank", rank_payload),
+        ):
+            unauth_status, unauth_body = _invoke_fastapi("POST", route, json_body=payload)
+            self.assertEqual(unauth_status, 401)
+            self.assertIn("error", unauth_body)
+            self.assertEqual(unauth_body["error"]["code"], "SERVICE_AUTH_MISSING")
+            self.assertTrue(unauth_body["error"]["referenceId"])
+
+        # 2. Invalid/forged/expired/human-user/wrong-issuer/wrong-audience JWTs -> 401
+        invalid_tokens = [
+            "not-a-jwt",
+            mint_service_jwt(
+                sub="recruitiq-express-api",
+                iss="recruitiq-backend",
+                aud=EXPECTED_AI_SERVICE_AUDIENCE,
+                secret="wrong-secret-key",
+            ),
+            mint_service_jwt(
+                sub="recruitiq-express-api",
+                iss="recruitiq-backend",
+                aud=EXPECTED_AI_SERVICE_AUDIENCE,
+                now=1_000_000_000,
+                expires_in_seconds=60,
+            ),
+            mint_service_jwt(
+                sub="user-hr-1",
+                iss="recruitiq-backend",
+                aud=EXPECTED_AI_SERVICE_AUDIENCE,
+                token_type="access",
+            ),
+            mint_service_jwt(
+                sub="untrusted-svc",
+                iss="unknown-issuer",
+                aud=EXPECTED_AI_SERVICE_AUDIENCE,
+            ),
+            mint_service_jwt(
+                sub="recruitiq-express-api",
+                iss="recruitiq-backend",
+                aud="wrong-audience",
+            ),
+        ]
+        for bad_tok in invalid_tokens:
+            st, body = _invoke_fastapi(
+                "POST",
+                "/ai/v1/evaluations/generate",
+                json_body=gen_payload,
+                extra_headers={"Authorization": f"Bearer {bad_tok}"},
+            )
+            self.assertEqual(st, 401)
+            self.assertIn("error", body)
+            self.assertTrue(body["error"]["code"].startswith("SERVICE_AUTH_"))
+
+        # 3. Valid service JWTs (both Express & Worker issuers) -> 501 stub
+        express_jwt = mint_service_jwt(
+            sub="recruitiq-express-api",
+            iss="recruitiq-backend",
+            aud=EXPECTED_AI_SERVICE_AUDIENCE,
         )
-        self.assertEqual(rank_status, 501)
-        self.assertEqual(rank_body["error"]["code"], "NOT_IMPLEMENTED_PHASE_1")
-        self.assertEqual(rank_body["error"]["referenceId"], "corr-qa-rank-001")
+        worker_jwt = mint_service_jwt(
+            sub="recruitiq-ai-worker",
+            iss="recruitiq-ai-worker",
+            aud=EXPECTED_AI_SERVICE_AUDIENCE,
+        )
+
+        status_code, body = _invoke_fastapi(
+            "POST",
+            "/ai/v1/evaluations/generate",
+            json_body=gen_payload,
+            extra_headers={"Authorization": f"Bearer {express_jwt}"},
+        )
+        self.assertEqual(status_code, 200)
+        self.assertFalse(body["fallback_used"])
+        self.assertEqual(body["evaluation"]["application_id"], c1042.application_id)
+        self.assertEqual(body["evaluation"]["composite_compatibility_score"], 84.6)
+        self.assertEqual(body["evaluation"]["status"], "COMPLETED")
+        self.assertEqual(len(body["evaluation"]["dimension_scores_json"]), 6)
+
+        # Cross-tenant payload with valid JWT must fail FastAPI Pydantic validation with 422
+        bad_gen_payload = dict(gen_payload)
+        bad_gen_payload["tenant_policy"] = medcore_policy.model_dump(mode="json")
+        bad_status, _ = _invoke_fastapi(
+            "POST",
+            "/ai/v1/evaluations/generate",
+            json_body=bad_gen_payload,
+            extra_headers={"Authorization": f"Bearer {express_jwt}"},
+        )
+        self.assertEqual(bad_status, 422)
+
+        rank_status, rank_body = _invoke_fastapi(
+            "POST",
+            "/internal/v1/jobs/job-bi-001/rank",
+            json_body=rank_payload,
+            extra_headers={"Authorization": f"Bearer {worker_jwt}"},
+        )
+        self.assertEqual(rank_status, 200)
+        self.assertEqual(rank_body["leaderboard"]["job_id"], "job-bi-001")
+        self.assertEqual(rank_body["leaderboard"]["total_candidates"], 1)
+        self.assertEqual(
+            rank_body["leaderboard"]["ranked_candidates"][0]["application_id"],
+            c1042.application_id,
+        )
+        self.assertTrue(rank_body["reranker_applied"])
 
         bad_rank_payload = dict(rank_payload)
         bad_rank_payload["tenant_id"] = "tenant-medcore-002"
         bad_rank_status, _ = _invoke_fastapi(
-            "POST", "/internal/v1/jobs/job-bi-001/rank", json_body=bad_rank_payload
+            "POST",
+            "/internal/v1/jobs/job-bi-001/rank",
+            json_body=bad_rank_payload,
+            extra_headers={"Authorization": f"Bearer {worker_jwt}"},
         )
         self.assertEqual(bad_rank_status, 422)
+
+        # 4. Production fail-closed when secret env vars are unset
+        with patch.dict(
+            os.environ,
+            {"ENVIRONMENT": "production", "AI_SERVICE_JWT_SECRET": "", "AI_SERVICE_TOKEN": ""},
+            clear=False,
+        ):
+            with self.assertRaises(ServiceAuthConfigurationError):
+                resolve_service_jwt_secret()
 
 
 if __name__ == "__main__":

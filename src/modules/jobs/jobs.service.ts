@@ -4,6 +4,10 @@ import {
   JobRequisitionVersionRepository,
   JobTemplateRepository,
 } from './jobs.repository';
+
+import { publishNotificationEvent } from '../../events/notificationEvents';
+
+
 import {
   CreateJobInput,
   CreateJobTemplateInput,
@@ -13,6 +17,8 @@ import {
   PublicJobsFilter,
   UpdateJobInput,
 } from './jobs.types';
+
+
 
 export class JobServiceError extends Error {
   constructor(
@@ -127,10 +133,40 @@ export class JobsService {
     return this.transition(id, tenantId, ['DRAFT', 'PENDING_APPROVAL'], 'APPROVED');
   }
 
-  publish(id: string, tenantId: string) {
-    return this.transition(id, tenantId, ['APPROVED'], 'PUBLISHED', {
+   async publish(id: string, tenantId: string) {
+    const updated = await this.transition(id, tenantId, ['APPROVED'], 'PUBLISHED', {
       publishedAt: new Date(),
     });
+
+    if (!updated) return updated;
+
+    const recipientUserIds = Array.from(
+      new Set(
+        [
+          updated.createdBy,
+          ...(updated.hiringTeam ?? []).map((member) => member.userId),
+        ].filter(Boolean)
+      )
+    );
+
+    await Promise.allSettled(
+      recipientUserIds.map((recipientId) =>
+        publishNotificationEvent({
+          eventType: 'JOB_PUBLISHED',
+          recipientId,
+          companyId: tenantId,
+          templateVariables: {
+            job_title: updated.title,
+          },
+          relatedEntityType: 'JOB',
+          relatedEntityId: String(updated._id),
+          deepLink: `/jobs/${updated._id}`,
+          idempotencyKey: `JOB_PUBLISHED:${updated._id}:${recipientId}`,
+        })
+      )
+    );
+
+    return updated;
   }
 
   close(id: string, tenantId: string) {

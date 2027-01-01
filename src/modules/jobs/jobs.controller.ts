@@ -138,12 +138,12 @@ export class JobsController {
         });
       }
 
-      const updated = await this.service.update(
-        this.getParamId(req),
-        req.devUser!.tenantId,
-        parsed.data,
-        req.devUser!.id
-      );
+     const updated = await this.service.update(
+  this.getParamId(req),
+  req.devUser!.tenantId,
+  parsed.data,
+  req.devUser!.id
+);
       return res.json({ data: updated });
     } catch (err) {
       next(err);
@@ -212,7 +212,10 @@ export class JobsController {
 
   publish = async (req: DevAuthRequest, res: Response, next: NextFunction) => {
     try {
-      const updated = await this.service.publish(this.getParamId(req), req.devUser!.tenantId);
+ const updated = await this.service.publish(
+  this.getParamId(req),
+  req.devUser!.tenantId
+);
       return res.json({ data: updated });
     } catch (err) {
       next(err);

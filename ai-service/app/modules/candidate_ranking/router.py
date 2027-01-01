@@ -1,25 +1,39 @@
-"""DEV-16 Candidate Ranking & Evaluation — Internal FastAPI Contract Router.
+"""DEV-16 Candidate Ranking & Evaluation — Internal FastAPI Router.
 
 Exposes internal service-to-service endpoints consumed by the Express API / worker:
-- POST /ai/v1/evaluations/generate
-- POST /internal/v1/jobs/{job_id}/rank
+- POST /internal/v1/jobs/{job_id}/rank      (LIVE Phase 2 deterministic ranking)
+- POST /ai/v1/evaluations/generate          (LIVE Phase 3 grounded evaluation synthesis)
 
-Phase 1 delivers the fully typed Pydantic v2 / OpenAPI 3.1 contract with explicit
-501 Not Implemented placeholders (SRS §24.3 error format). Deterministic ranking
-(Phase 2) and grounded evaluation synthesis (Phase 3) will replace the stubs.
+All endpoints require a verified internal HS256 Service-to-Service Bearer JWT
+(`Depends(verify_service_jwt)`) and emit SRS §24.3 error envelopes on failure.
 """
 
+from typing import Union
 from uuid import uuid4
 
-from fastapi import APIRouter, Path, status
+from fastapi import APIRouter, Depends, Path, status
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field
 
+from .auth import ServicePrincipal, verify_service_jwt
+from .core import (
+    EvaluationGovernanceError,
+    InvalidWeightsError,
+    MissingSkillGapError,
+    RankingIsolationError,
+)
 from .schemas import (
     EvaluationGenerateRequest,
     EvaluationGenerateResponse,
     RankJobRequest,
     RankJobResponse,
+)
+from .service import (
+    EvaluationService,
+    RankingService,
+    RankingValidationError,
+    get_evaluation_service,
+    get_ranking_service,
 )
 
 
@@ -44,7 +58,7 @@ class ApiErrorResponse(BaseModel):
 _COMMON_ERROR_RESPONSES = {
     status.HTTP_400_BAD_REQUEST: {
         "model": ApiErrorResponse,
-        "description": "Validation or tenant-alignment error.",
+        "description": "Validation, governance, tenant/job isolation, or pillar weight error.",
     },
     status.HTTP_401_UNAUTHORIZED: {
         "model": ApiErrorResponse,
@@ -58,13 +72,29 @@ _COMMON_ERROR_RESPONSES = {
         "model": ApiErrorResponse,
         "description": "Unexpected internal error (referenceId only; no stack trace).",
     },
-    status.HTTP_501_NOT_IMPLEMENTED: {
-        "model": ApiErrorResponse,
-        "description": "Phase 1 contract placeholder; engine execution lands in Phases 2-3.",
-    },
 }
 
 router = APIRouter(tags=["DEV-16 Candidate Ranking & Evaluation"])
+
+
+def _error_response(
+    *,
+    status_code: int,
+    code: str,
+    message: str,
+    reference_id: str,
+) -> JSONResponse:
+    body = ApiErrorResponse(
+        error=ApiErrorDetail(
+            code=code,
+            message=message,
+            referenceId=reference_id,
+        )
+    )
+    return JSONResponse(
+        status_code=status_code,
+        content=body.model_dump(mode="json"),
+    )
 
 
 @router.post(
@@ -76,30 +106,50 @@ router = APIRouter(tags=["DEV-16 Candidate Ranking & Evaluation"])
     description=(
         "Internal-only endpoint (service JWT). Synthesizes a grounded, blind-compliant "
         "6-dimension CandidateEvaluation scorecard from upstream DEV-15 SemanticMatchResult, "
-        "DEV-17 SkillGapReport, DEV-09 ParsedCVSummary, and DEV-06 TenantPolicyConfig. "
-        "Advisory only — never performs hiring dispositions (BR-001)."
+        "DEV-17 SkillGapReport, DEV-09 ParsedCVSummary, and DEV-06 TenantPolicyConfig "
+        "with PII stripping, prompt-injection neutralization, evidence validation, bias "
+        "policy guards, retry-once at temperature 0, and deterministic RULE_FALLBACK "
+        "(SRS §12.7). Advisory only — never performs hiring dispositions (BR-001)."
     ),
     responses=_COMMON_ERROR_RESPONSES,
 )
 async def generate_candidate_evaluation(
     payload: EvaluationGenerateRequest,
-) -> JSONResponse:
-    """Phase 1 contract stub returning HTTP 501 with SRS §24.3 error envelope."""
+    _principal: ServicePrincipal = Depends(verify_service_jwt),
+    evaluation_service: EvaluationService = Depends(get_evaluation_service),
+) -> Union[EvaluationGenerateResponse, JSONResponse]:
+    """Execute the live Phase 3 grounded evaluation generation pipeline."""
     ref_id = payload.correlation_id or f"ref-{uuid4().hex[:12]}"
-    body = ApiErrorResponse(
-        error=ApiErrorDetail(
-            code="NOT_IMPLEMENTED_PHASE_1",
-            message=(
-                "DEV-16 Phase 1 contract placeholder: evaluation generation engine "
-                "is scheduled for Phase 3."
-            ),
-            referenceId=ref_id,
+    try:
+        return evaluation_service.evaluate_candidate(request=payload)
+    except EvaluationGovernanceError as exc:
+        return _error_response(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            code="EVALUATION_GOVERNANCE_ERROR",
+            message=str(exc),
+            reference_id=ref_id,
         )
-    )
-    return JSONResponse(
-        status_code=status.HTTP_501_NOT_IMPLEMENTED,
-        content=body.model_dump(mode="json"),
-    )
+    except RankingIsolationError as exc:
+        return _error_response(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            code="RANKING_ISOLATION_ERROR",
+            message=str(exc),
+            reference_id=ref_id,
+        )
+    except RankingValidationError as exc:
+        return _error_response(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            code="EVALUATION_VALIDATION_ERROR",
+            message=str(exc),
+            reference_id=ref_id,
+        )
+    except Exception:
+        return _error_response(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            code="EVALUATION_INTERNAL_ERROR",
+            message="An unexpected internal error occurred while generating candidate evaluation.",
+            reference_id=ref_id,
+        )
 
 
 @router.post(
@@ -124,20 +174,45 @@ async def rank_job_candidates(
         max_length=128,
         description="Target job requisition identifier.",
     ),
-) -> JSONResponse:
-    """Phase 1 contract stub returning HTTP 501 with SRS §24.3 error envelope."""
+    _principal: ServicePrincipal = Depends(verify_service_jwt),
+    ranking_service: RankingService = Depends(get_ranking_service),
+) -> Union[RankJobResponse, JSONResponse]:
+    """Execute the live Phase 2 deterministic ranking pipeline for `job_id`."""
     ref_id = payload.correlation_id or f"ref-{uuid4().hex[:12]}"
-    body = ApiErrorResponse(
-        error=ApiErrorDetail(
-            code="NOT_IMPLEMENTED_PHASE_1",
-            message=(
-                f"DEV-16 Phase 1 contract placeholder: deterministic ranking engine "
-                f"for job '{job_id}' is scheduled for Phase 2."
-            ),
-            referenceId=ref_id,
+    try:
+        return ranking_service.rank_job(job_id=job_id, request=payload)
+    except RankingIsolationError as exc:
+        return _error_response(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            code="RANKING_ISOLATION_ERROR",
+            message=str(exc),
+            reference_id=ref_id,
         )
-    )
-    return JSONResponse(
-        status_code=status.HTTP_501_NOT_IMPLEMENTED,
-        content=body.model_dump(mode="json"),
-    )
+    except InvalidWeightsError as exc:
+        return _error_response(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            code="INVALID_SCORING_WEIGHTS",
+            message=str(exc),
+            reference_id=ref_id,
+        )
+    except MissingSkillGapError as exc:
+        return _error_response(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            code="MISSING_SKILL_GAP_REPORT",
+            message=str(exc),
+            reference_id=ref_id,
+        )
+    except RankingValidationError as exc:
+        return _error_response(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            code="RANKING_VALIDATION_ERROR",
+            message=str(exc),
+            reference_id=ref_id,
+        )
+    except Exception:
+        return _error_response(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            code="RANKING_INTERNAL_ERROR",
+            message="An unexpected internal error occurred while ranking candidates.",
+            reference_id=ref_id,
+        )

@@ -701,6 +701,67 @@ export const RankedLeaderboardSchema = z
   })
   .strict();
 
+/**
+ * Unpaginated internal leaderboard produced by FastAPI `POST /internal/v1/jobs/{job_id}/rank`.
+ * Matches `ai-service/app/modules/candidate_ranking/schemas/ranking.py` `RankedLeaderboard` 1:1.
+ */
+export const InternalRankedLeaderboardSchema = z
+  .object({
+    tenant_id: EntityIdSchema,
+    job_id: EntityIdSchema,
+    requirement_version: z.number().int().min(1),
+    scoring_policy_version: z.string().trim().min(1).max(64),
+    reranker_version: z.string().trim().min(1).max(128),
+    tiebreak_version: z.string().trim().min(1).max(32).default('1.0.0'),
+    blind_mode_applied: z.boolean().default(false),
+    total_candidates: z.number().int().min(0),
+    ranked_candidates: z.array(RankedCandidateSchema).default([]),
+    computed_at: IsoDateTimeSchema,
+  })
+  .strict()
+  .superRefine((lb, ctx) => {
+    let previousRank = 0;
+    for (let i = 0; i < lb.ranked_candidates.length; i += 1) {
+      const rank = lb.ranked_candidates[i].rank_position;
+      if (rank === null) {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['ranked_candidates', i, 'rank_position'],
+          message: 'Internal RankedLeaderboard candidates must have non-null rank_position',
+        });
+        return;
+      }
+      if (rank <= previousRank) {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['ranked_candidates'],
+          message: 'ranked_candidates must have strictly increasing unique rank_position values',
+        });
+        return;
+      }
+      previousRank = rank;
+    }
+    if (lb.ranked_candidates.length > lb.total_candidates) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['ranked_candidates'],
+        message: 'ranked_candidates length cannot exceed total_candidates',
+      });
+    }
+  });
+
+/**
+ * Internal FastAPI response for `POST /internal/v1/jobs/{job_id}/rank`.
+ * Matches `ai-service/app/modules/candidate_ranking/schemas/ranking.py` `RankJobResponse` 1:1.
+ */
+export const InternalRankJobResponseSchema = z
+  .object({
+    leaderboard: InternalRankedLeaderboardSchema,
+    reranker_applied: z.boolean().default(false),
+    processing_ms: z.number().int().min(0),
+  })
+  .strict();
+
 export const EvaluationVersionSummarySchema = z
   .object({
     evaluation_id: EntityIdSchema,

@@ -1,9 +1,17 @@
 """Adapter packages for DEV-16 Candidate Ranking & Evaluation.
 
-Phase 1 provides deterministic SRS-shaped mock adapters (`adapters.mock`).
-Phase 7 adds live HTTP & approved LLM provider adapters behind `EVAL_ADAPTER_MODE`.
+Provides:
+- `adapters.mock`: deterministic SRS-shaped mock adapters & `FakeLLMAdapter`.
+- `adapters.llm`: `GeminiLLMAdapter` and `resolve_llm_adapter` factory (Decision B10).
 """
 
+from .llm import (
+    DEFAULT_GEMINI_MODEL,
+    SUPPORTED_GEMINI_MODELS,
+    SUPPORTED_LLM_PROVIDERS,
+    GeminiLLMAdapter,
+    resolve_llm_adapter,
+)
 from .mock import (
     AdapterMode,
     FakeLLMAdapter,
@@ -20,7 +28,9 @@ from .mock import (
 
 __all__ = [
     "AdapterMode",
+    "DEFAULT_GEMINI_MODEL",
     "FakeLLMAdapter",
+    "GeminiLLMAdapter",
     "MockAdapterBundle",
     "MockCVSnapshotAdapter",
     "MockPanelScorecardAdapter",
@@ -28,6 +38,9 @@ __all__ = [
     "MockPolicyRegistryAdapter",
     "MockSemanticMatchAdapter",
     "MockSkillGapAdapter",
+    "SUPPORTED_GEMINI_MODELS",
+    "SUPPORTED_LLM_PROVIDERS",
     "build_adapter_bundle",
     "get_eval_adapter_mode",
+    "resolve_llm_adapter",
 ]
