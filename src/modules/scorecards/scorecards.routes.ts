@@ -11,6 +11,7 @@ import {
   updateScorecard,
   submitScorecard,
   getFeedbackSummary,
+  getPanelScorecardSummary,
 } from "./scorecards.controller";
 
 const router = Router();
@@ -30,5 +31,6 @@ router.post("/scorecards/:id/submit", dev21AuthMiddleware, submitScorecard);
 
 // Consolidated Panel Feedback Summary (feeds DEV-14 & DEV-23)
 router.get("/interviews/:id/feedback-summary", dev21AuthMiddleware, getFeedbackSummary);
+router.get("/applications/:id/panel-scorecard-summary", dev21AuthMiddleware, getPanelScorecardSummary);
 
 export default router;

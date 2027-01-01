@@ -32,6 +32,7 @@ export interface IInterviewScorecard extends Document {
   interviewId: string;
   panelistId: string;
   candidateEvaluationId?: string | null;
+  applicationId?: string | null;
   tenantId: string;
   competencyRatings: ICompetencyRating[];
   skillGapVerifications: ISkillGapVerification[];
@@ -74,6 +75,7 @@ const InterviewScorecardSchema = new Schema<IInterviewScorecard>(
     interviewId: { type: String, required: true, index: true },
     panelistId: { type: String, required: true },
     candidateEvaluationId: { type: String, default: null },
+    applicationId: { type: String, default: null, index: true },
     tenantId: { type: String, required: true, index: true },
     competencyRatings: { type: [CompetencyRatingSchema], default: [] },
     skillGapVerifications: { type: [SkillGapVerificationSchema], default: [] },
@@ -130,6 +132,7 @@ export type QuestionSource = "AI_GENERATED" | "BANK_FALLBACK" | "CUSTOM_EDITED";
 
 export interface IInterviewQuestion extends Document {
   interviewId: string;
+  tenantId: string;
   questionText: string;
   category: string;
   targetSkillGap: string | null;
@@ -144,6 +147,7 @@ export interface IInterviewQuestion extends Document {
 const InterviewQuestionSchema = new Schema<IInterviewQuestion>(
   {
     interviewId: { type: String, required: true, index: true },
+    tenantId: { type: String, required: true, default: "tenant-team407-001", index: true },
     questionText: { type: String, required: true },
     category: { type: String, default: "Technical" },
     targetSkillGap: { type: String, default: null },

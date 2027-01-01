@@ -4,6 +4,7 @@ from fastapi.responses import JSONResponse
 from app.modules.candidate_ranking.auth import ServiceAuthError
 from app.modules.candidate_ranking.router import router as candidate_ranking_router
 from app.modules.skill_gap.router import router as skill_gap_router
+from dev21_interview_ai import router as dev21_interview_router
 
 app = FastAPI(
     title="RecruitIQ AI service",
@@ -28,6 +29,7 @@ async def handle_service_auth_error(
 
 app.include_router(candidate_ranking_router)
 app.include_router(skill_gap_router)
+app.include_router(dev21_interview_router)
 
 
 @app.get("/health")

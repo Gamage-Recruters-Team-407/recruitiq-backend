@@ -102,7 +102,7 @@ export const getMyDev21Overview = async (req: Request, res: Response) => {
       })
         .sort({ updatedAt: -1 })
         .limit(50),
-      InterviewQuestion.find().sort({ createdAt: -1 }).limit(30),
+      InterviewQuestion.find({ tenantId: currentUser.tenantId }).sort({ createdAt: -1 }).limit(30),
     ]);
 
     return res.status(200).json({
@@ -132,8 +132,8 @@ export const getInterviewQuestions = async (req: Request, res: Response) => {
       getJobRequirementsFromDev12(interview.jobId, currentUser.tenantId, authHeader),
       getSkillGapsFromDev17(interview.applicationId, currentUser.tenantId, authHeader),
       getCandidateEvaluationFromDev16(interview.applicationId, currentUser.tenantId, authHeader),
-      InterviewQuestion.find({ interviewId }).sort({ createdAt: 1 }),
-      InterviewScorecard.findOne({ interviewId, panelistId: currentUser.id }),
+      InterviewQuestion.find({ interviewId, tenantId: currentUser.tenantId }).sort({ createdAt: 1 }),
+      InterviewScorecard.findOne({ interviewId, panelistId: currentUser.id, tenantId: currentUser.tenantId }),
     ]);
 
     return res.status(200).json({
@@ -221,9 +221,10 @@ export const regenerateInterviewQuestions = async (req: Request, res: Response) 
       }
     }
 
-    await InterviewQuestion.deleteMany({ interviewId });
+    await InterviewQuestion.deleteMany({ interviewId, tenantId: currentUser.tenantId });
     const docsToInsert = finalQuestions.map((q) => ({
       interviewId,
+      tenantId: currentUser.tenantId,
       questionText: q.question_text,
       category: q.category || "Technical",
       targetSkillGap: q.target_skill_gap || null,
@@ -255,6 +256,7 @@ export const editInterviewQuestion = async (req: Request, res: Response) => {
   try {
     const interviewId = String(req.params.id);
     const questionId = String(req.params.questionId);
+    const currentUser = (req as any).user;
     const { questionText } = req.body;
 
     if (!mongoose.Types.ObjectId.isValid(questionId)) {
@@ -265,7 +267,7 @@ export const editInterviewQuestion = async (req: Request, res: Response) => {
     }
 
     const updated = await InterviewQuestion.findOneAndUpdate(
-      { _id: questionId, interviewId },
+      { _id: questionId, interviewId, tenantId: currentUser.tenantId },
       { questionText: questionText.trim(), source: "CUSTOM_EDITED", isEdited: true },
       { new: true }
     );
@@ -318,6 +320,7 @@ export const createScorecard = async (req: Request, res: Response) => {
       interviewId,
       panelistId: currentUser.id,
       candidateEvaluationId: evaluation.evaluationId,
+      applicationId: interview.applicationId,
       tenantId: currentUser.tenantId,
       competencyRatings,
       skillGapVerifications: skillGapVerifications || [],
@@ -545,5 +548,105 @@ export const getFeedbackSummary = async (req: Request, res: Response) => {
   } catch (error) {
     console.error("getFeedbackSummary error:", error);
     return res.status(500).json({ message: "Failed to calculate panel feedback summary." });
+  }
+};
+// 7. GET /api/applications/:id/panel-scorecard-summary (Strict DEV-16 PanelScorecardSummary contract)
+export const getPanelScorecardSummary = async (req: Request, res: Response) => {
+  try {
+    const applicationId = String(req.params.id).trim();
+    const currentUser = (req as any).user;
+
+    const submittedScorecards = await InterviewScorecard.find({
+      applicationId,
+      tenantId: currentUser.tenantId,
+      status: "SUBMITTED",
+    }).sort({ submittedAt: 1 });
+
+    if (currentUser.role === "INTERVIEWER" && submittedScorecards.length > 0) {
+      const hasSubmittedOwn = submittedScorecards.some(
+        (sc) => sc.panelistId === currentUser.id
+      );
+      if (!hasSubmittedOwn) {
+        return res.status(403).json({
+          message:
+            "Independent Assessment Control: Submit your own interview scorecard before viewing peer panelist feedback.",
+        });
+      }
+    }
+
+    if (submittedScorecards.length === 0) {
+      return res.status(200).json({
+        tenant_id: currentUser.tenantId,
+        application_id: applicationId,
+        completed_interviews_count: 0,
+        average_rating: null,
+        recommendation_summary: null,
+        dimension_averages: {},
+        last_submitted_at: null,
+      });
+    }
+
+    const scored = submittedScorecards.filter(
+      (sc) => typeof sc.overallScore === "number"
+    );
+    const averageRating =
+      scored.length > 0
+        ? Number(
+            Math.min(
+              5,
+              Math.max(
+                1,
+                scored.reduce((sum, sc) => sum + (sc.overallScore as number), 0) /
+                  scored.length
+              )
+            ).toFixed(2)
+          )
+        : null;
+
+    const dimMap: Record<string, { sum: number; count: number }> = {};
+    const recCounts: Record<string, number> = {};
+    let latestSubmitted: Date | null = null;
+
+    for (const sc of submittedScorecards) {
+      for (const item of sc.competencyRatings || []) {
+        if (typeof item.rating !== "number") continue;
+        if (!dimMap[item.competency]) {
+          dimMap[item.competency] = { sum: 0, count: 0 };
+        }
+        dimMap[item.competency].sum += item.rating;
+        dimMap[item.competency].count += 1;
+      }
+      if (sc.recommendation) {
+        recCounts[sc.recommendation] = (recCounts[sc.recommendation] || 0) + 1;
+      }
+      if (sc.submittedAt) {
+        const dt = new Date(sc.submittedAt);
+        if (!latestSubmitted || dt > latestSubmitted) {
+          latestSubmitted = dt;
+        }
+      }
+    }
+
+    const dimensionAverages: Record<string, number> = {};
+    for (const [key, val] of Object.entries(dimMap)) {
+      dimensionAverages[key] = Number((val.sum / val.count).toFixed(2));
+    }
+
+    const recParts = Object.entries(recCounts).map(([rec, count]) => `${rec}: ${count}`);
+    const recommendationSummary =
+      recParts.length > 0 ? recParts.join(", ").slice(0, 500) : null;
+
+    return res.status(200).json({
+      tenant_id: currentUser.tenantId,
+      application_id: applicationId,
+      completed_interviews_count: submittedScorecards.length,
+      average_rating: averageRating,
+      recommendation_summary: recommendationSummary,
+      dimension_averages: dimensionAverages,
+      last_submitted_at: latestSubmitted ? latestSubmitted.toISOString() : null,
+    });
+  } catch (error) {
+    console.error("getPanelScorecardSummary error:", error);
+    return res.status(500).json({ message: "Failed to load panel scorecard summary." });
   }
 };
