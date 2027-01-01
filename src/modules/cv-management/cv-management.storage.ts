@@ -63,3 +63,19 @@ export async function readDecrypted(file: StoredFile): Promise<Buffer> {
 export async function removeStored(key: string): Promise<void> {
   await fs.rm(resolveKey(key), { force: true });
 }
+
+
+/**
+ * Copies an encrypted file to a new private key (for CV snapshots).
+ * The bytes stay encrypted, so the same iv/authTag still open it.
+ */
+export async function copyStored(fromKey: string, userId: string): Promise<string> {
+  const safeUser = userId.replace(/[^a-zA-Z0-9_-]/g, "") || "unknown";
+  const ext = path.basename(fromKey).split(".").slice(1).join("."); // e.g. "pdf.enc"
+  const key = path.join("snapshots", safeUser, `${crypto.randomUUID()}.${ext || "enc"}`);
+  const full = resolveKey(key);
+  await fs.mkdir(path.dirname(full), { recursive: true });
+  await fs.copyFile(resolveKey(fromKey), full);
+  await fs.chmod(full, 0o600).catch(() => undefined);
+  return key;
+}

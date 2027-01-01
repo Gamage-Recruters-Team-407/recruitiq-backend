@@ -12,11 +12,18 @@ router.use(authenticate, authorize(...CV_CANDIDATE_ROLES));
 // GET /api/cv — the logged-in candidate's CV versions
 router.get("/", cvController.listMyCvs);
 
+// GET /api/cv/snapshots/:snapshotId — a locked copy sent with an application (owner only)
+router.get("/snapshots/:snapshotId", cvController.snapshot);
+router.get("/snapshots/:snapshotId/preview", cvController.snapshotPreview);
+
 // POST /api/cv/upload — upload a CV (PDF/DOCX, max 10 MB)
 router.post("/upload", handleCvUpload, cvController.uploadCv);
 
 // GET /api/cv/:id/status — AI parsing status
 router.get("/:id/status", cvController.getStatus);
+
+// GET /api/cv/:id/versions — version history + locked copies
+router.get("/:id/versions", cvController.history);
 
 // GET /api/cv/:id/review — CV + AI-extracted data + saved draft
 router.get("/:id/review", cvController.getReview);
