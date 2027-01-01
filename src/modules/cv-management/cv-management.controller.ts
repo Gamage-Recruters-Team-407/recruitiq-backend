@@ -5,6 +5,7 @@ import type { Response } from "express";
 import type { AuthenticatedRequest } from "../../middlewares/auth.middleware";
 import { AppError } from "../../utils/errors";
 import { cvService } from "./cv-management.service";
+import { cvSnapshotService } from "./cv-management.snapshot.service";
 import { parseSaveReviewBody } from "./cv-management.profile";
 import { parseCvId, parseRenameBody, parseUploadBody } from "./cv-management.validation";
 
@@ -13,8 +14,9 @@ function currentUserId(req: AuthenticatedRequest): string {
   return req.user.id;
 }
 
-async function sendFile(req: AuthenticatedRequest, res: Response, disposition: "inline" | "attachment"): Promise<void> {
-  const file = await cvService.getFile(parseCvId(req.params.id), currentUserId(req));
+type FileOut = { buffer: Buffer; mimeType: string; fileName: string };
+
+function writeFile(res: Response, file: FileOut, disposition: "inline" | "attachment"): void {
   const asciiName = file.fileName.replace(/[^\x20-\x7e]/g, "_").replace(/"/g, "");
   res.setHeader("Content-Type", file.mimeType);
   res.setHeader("Content-Length", String(file.buffer.length));
@@ -23,6 +25,12 @@ async function sendFile(req: AuthenticatedRequest, res: Response, disposition: "
   res.setHeader("X-Content-Type-Options", "nosniff");
   res.status(200).end(file.buffer);
 }
+
+async function sendFile(req: AuthenticatedRequest, res: Response, disposition: "inline" | "attachment"): Promise<void> {
+  writeFile(res, await cvService.getFile(parseCvId(req.params.id), currentUserId(req)), disposition);
+}
+
+const snapshotIdOf = (req: AuthenticatedRequest) => String(Array.isArray(req.params.snapshotId) ? req.params.snapshotId[0] : req.params.snapshotId);
 
 export const cvController = {
   // GET /api/cv
@@ -106,6 +114,23 @@ export const cvController = {
   // GET /api/cv/:id/preview  (the original file, owner only)
   async preview(req: AuthenticatedRequest, res: Response): Promise<void> {
     await sendFile(req, res, "inline");
+  },
+
+  // GET /api/cv/:id/versions
+  async history(req: AuthenticatedRequest, res: Response): Promise<void> {
+    const data = await cvService.getHistory(parseCvId(req.params.id), currentUserId(req));
+    res.status(200).json({ success: true, message: "CV history retrieved successfully", data });
+  },
+
+  // GET /api/cv/snapshots/:snapshotId  (locked copy, owner only)
+  async snapshot(req: AuthenticatedRequest, res: Response): Promise<void> {
+    const data = await cvSnapshotService.getOwned(snapshotIdOf(req), currentUserId(req));
+    res.status(200).json({ success: true, message: "Locked copy retrieved successfully", data });
+  },
+
+  // GET /api/cv/snapshots/:snapshotId/preview  (locked copy file, owner only)
+  async snapshotPreview(req: AuthenticatedRequest, res: Response): Promise<void> {
+    writeFile(res, await cvSnapshotService.getOwnedFile(snapshotIdOf(req), currentUserId(req)), "inline");
   },
 
   // GET /api/cv/:id/status

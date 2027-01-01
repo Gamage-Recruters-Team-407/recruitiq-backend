@@ -90,3 +90,43 @@ export interface CvReviewDto {
   draftSavedAt: string | null;
   reviewedFields: string[];
 }
+
+
+// ---------- Version history + locked copies (SRS FR-CND-006) ----------
+
+export type CvHistoryEventType = "UPLOADED" | "PARSED" | "PARSE_FAILED" | "DRAFT_SAVED" | "VERIFIED" | "APPLIED";
+
+export interface CvHistoryEventDto {
+  type: CvHistoryEventType;
+  at: string;
+  confidence?: number | null;
+  snapshotId?: string | null;
+  jobTitle?: string | null;
+  companyName?: string | null;
+}
+
+export interface CvSnapshotSummaryDto {
+  id: string;
+  createdAt: string;
+  versionName: string;
+  originalFileName: string;
+  fileType: CvFileType;
+  verifiedAt: string;
+  skillCount: number;
+  experienceCount: number;
+  source: "APPLICATION" | "BULK_INGESTION";
+  application: { id: string; reference: string | null; jobTitle: string | null; companyName: string | null } | null;
+}
+
+export interface CvSnapshotDetailDto extends CvSnapshotSummaryDto {
+  cvDocumentId: string;
+  profile: ParsedProfile;
+}
+
+// GET /api/cv/:id/versions
+export interface CvHistoryDto {
+  cv: CvDocumentDto;
+  events: CvHistoryEventDto[];
+  snapshots: CvSnapshotSummaryDto[];
+  changedSinceLastSnapshot: boolean;
+}
