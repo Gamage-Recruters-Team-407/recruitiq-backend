@@ -12,6 +12,7 @@ import teamMembersRoutes from "../modules/team-members/team-members.routes";
 import usersRoutes from "../modules/users/users.routes";
 import messagingRoutes from "../modules/messaging/messaging.routes";
 import notificationsRoutes from "../modules/notifications/notifications.routes";
+import scorecardsRoutes from "../modules/scorecards/scorecards.routes";
 import {
   companiesRouter,
   publicCompaniesRouter,
@@ -65,6 +66,9 @@ router.use(skillGapRoutes);
 // DEV-11 / DEV-13: Jobs & Recruitment Requests APIs
 router.use("/jobs", jobsRoutes);
 router.use("/recruitment-requests", recruitmentRequestsRoutes);
+
+// DEV-21: Interview Scorecards & AI Interview Questions
+router.use(scorecardsRoutes);
 
 // DEV-22: Messaging & Notification Delivery
 router.use(messagingRoutes);

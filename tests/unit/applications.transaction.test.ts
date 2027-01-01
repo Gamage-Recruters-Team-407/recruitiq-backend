@@ -6,6 +6,12 @@ import { ACTIVE_INDEX } from '../../src/modules/applications/applications.model'
 import { applicationTransaction } from '../../src/modules/applications/applications.repository';
 import { TransactionalSubmissionService } from '../../src/modules/applications/applications.submission';
 import type { TransactionalDependencies } from '../../src/modules/applications/applications.ports';
+import { Dev08SnapshotCreator } from '../../src/modules/applications/applications.snapshots';
+import type { cvSnapshotService } from '../../src/modules/cv-management/cv-management.snapshot.service';
+
+vi.mock('../../src/modules/cv-management/cv-management.snapshot.service', () => ({
+  cvSnapshotService: {},
+}));
 
 const id = () => new Types.ObjectId().toHexString();
 const userId = id();
@@ -66,7 +72,7 @@ test('one session creates the owned snapshot and application using the exact sna
     tenantId: version.tenantId, jobId: request.jobId, jobRequirementVersionId: version.jobRequirementVersionId,
   }, session);
   expect(deps.snapshots.createForApplication).toHaveBeenCalledWith({
-    userId, cvDocumentId: request.cvDocumentId, applicationId: result.applicationId, session,
+    userId, candidateId, cvDocumentId: request.cvDocumentId, applicationId: result.applicationId, session,
   });
   expect(deps.applications.insert).toHaveBeenCalledWith({
     ...request, ...result, userId, candidateId, tenantId: version.tenantId, cvSnapshotId,
@@ -163,4 +169,85 @@ test('an unrelated duplicate in the same transaction is not a BR-006 conflict', 
   const { deps } = fixture();
   const other = Object.assign(new Error('E11000 index: other_unique_key'), { code: 11000 });
   await expect(deps.transaction(async () => { throw other; })).rejects.toBe(other);
+});
+
+function snapshotFixture() {
+  const flow = fixture();
+  const result = {
+    snapshotId: cvSnapshotId, cvDocumentId: request.cvDocumentId,
+    versionName: 'Test CV', createdAt: now.toISOString(),
+  };
+  const create = vi.fn<typeof cvSnapshotService.createForApplication>().mockResolvedValue(result);
+  flow.deps.snapshots = new Dev08SnapshotCreator({ createForApplication: create });
+  return { ...flow, create, result };
+}
+
+test('DEV-08 receives only the authenticated user, selected CV, allocated ID and exact session', async () => {
+  const { create, submit, deps, session, transaction } = snapshotFixture();
+  const receipt = await submit();
+  expect(transaction).toHaveBeenCalledOnce();
+  expect(create).toHaveBeenCalledExactlyOnceWith({
+    userId, cvDocumentId: request.cvDocumentId, applicationId: receipt.applicationId, session,
+  });
+  expect(create.mock.calls[0][0].session).toBe(session);
+  const [row, insertSession] = vi.mocked(deps.applications.insert).mock.calls[0];
+  expect(insertSession).toBe(session);
+  expect(row).toMatchObject({ ...request, ...receipt, userId, candidateId, cvSnapshotId });
+});
+
+test('transaction callback retries reuse the preallocated application ID and canonical document ID', async () => {
+  const { deps, submit, create, session } = snapshotFixture();
+  deps.transaction = async (work) => {
+    await work(session);
+    return work(session);
+  };
+  const receipt = await submit({ ...request, cvDocumentId: request.cvDocumentId.toUpperCase() });
+  expect(create).toHaveBeenCalledTimes(2);
+  for (const [input] of create.mock.calls) {
+    expect(input.applicationId).toBe(receipt.applicationId);
+    expect(input.cvDocumentId).toBe(request.cvDocumentId);
+  }
+});
+
+test.each([null, { snapshotId: 'invalid' }, { snapshotId: 123 }, { cvDocumentId: id() },
+  { cvDocumentId: undefined }])('DEV-08 malformed result %o prevents insertion', async (change) => {
+  const { deps, submit, create, result } = snapshotFixture();
+  create.mockResolvedValueOnce((change && { ...result, ...change }) as typeof result);
+  await expect(submit()).rejects.toMatchObject({ code: 'SNAPSHOT_UNAVAILABLE', statusCode: 403 });
+  expect(deps.applications.insert).not.toHaveBeenCalled();
+});
+
+test.each([
+  ['CV_NOT_FOUND', 404], ['CV_NOT_VERIFIED', 409], ['CV_ARCHIVED', 409], ['SNAPSHOT_EXISTS', 409],
+  ['SNAPSHOT_FILE_UNAVAILABLE', 500],
+] as const)('DEV-08 %s produces a safe failure without insertion', async (code, statusCode) => {
+  const { deps, submit, create, committed } = snapshotFixture();
+  create.mockRejectedValueOnce(new AppError('private storage diagnostics', statusCode, code));
+  await expect(submit()).rejects.toMatchObject({
+    ...(statusCode === 500 ? { code: 'SUBMISSION_UNAVAILABLE', statusCode: 503 } : { code, statusCode }),
+    message: expect.not.stringContaining('private'),
+  });
+  expect(create).toHaveBeenCalledOnce();
+  expect(deps.applications.insert).not.toHaveBeenCalled();
+  expect(committed).toEqual([]);
+});
+
+test.each([undefined, null, { inTransaction: () => false }])(
+  'adapter rejects missing or inactive session %o before contacting DEV-08', async (session) => {
+    const { deps, create } = snapshotFixture();
+    await expect(deps.snapshots.createForApplication({
+      userId, candidateId, applicationId: id(), cvDocumentId: request.cvDocumentId,
+      session: session as ClientSession,
+    })).rejects.toMatchObject({ code: 'SUBMISSION_UNAVAILABLE' });
+    expect(create).not.toHaveBeenCalled();
+  }
+);
+
+test('a raw DEV-08 failure reaches the transaction driver unchanged without a fallback write', async () => {
+  const { create, submit, deps } = snapshotFixture();
+  const failure = new Error('synthetic driver failure');
+  create.mockRejectedValueOnce(failure);
+  await expect(submit()).rejects.toBe(failure);
+  expect(create).toHaveBeenCalledOnce();
+  expect(deps.applications.insert).not.toHaveBeenCalled();
 });

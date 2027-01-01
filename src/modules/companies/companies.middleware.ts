@@ -16,12 +16,34 @@ const ALLOWED_ROLES: UserRole[] = [
   "CANDIDATE",
 ];
 
-function isValidRole(value: unknown): value is UserRole {
-  return typeof value === "string" && ALLOWED_ROLES.includes(value as UserRole);
+// Maps DEV-04 auth role strings to DEV-05 canonical roles
+const ROLE_ALIASES: Record<string, UserRole> = {
+  ADMIN: "COMPANY_ADMIN",
+  HR_MANAGER: "RECRUITER",
+  JOB_SEEKER: "CANDIDATE",
+};
+
+function normalizeRole(value: unknown): UserRole | null {
+  if (typeof value !== "string") return null;
+  const upper = value.trim().toUpperCase();
+  if (ALLOWED_ROLES.includes(upper as UserRole)) {
+    return upper as UserRole;
+  }
+  return ROLE_ALIASES[upper] ?? null;
+}
+
+function getJwtAccessSecret(): string | null {
+  const configured = process.env.JWT_SECRET?.trim();
+  if (configured) return configured;
+  if (process.env.NODE_ENV !== "production") {
+    // Matches DEV-04 AuthService local development fallback secret
+    return "recruitiq-dev-access-secret";
+  }
+  return null;
 }
 
 /**
- * Supports real JWT Bearer tokens (once DEV-04 auth is merged) AND
+ * Supports real JWT Bearer tokens from DEV-04 AuthService AND
  * dev-only headers (x-dev-user-id, x-dev-user-role, x-dev-tenant-id)
  * during local development so DEV-05 can be tested independently.
  */
@@ -34,7 +56,7 @@ export function requireAuth(
 
   if (authHeader && authHeader.startsWith("Bearer ")) {
     const token = authHeader.slice(7).trim();
-    const secret = process.env.JWT_SECRET;
+    const secret = getJwtAccessSecret();
 
     if (!secret) {
       res.status(500).json({
@@ -47,13 +69,19 @@ export function requireAuth(
     try {
       const payload = jwt.verify(token, secret) as Record<string, unknown>;
       const userId = String(payload.sub || payload.userId || payload.id || "");
-      const role = payload.role;
+      const role = normalizeRole(payload.role);
+      const headerTenantId =
+        process.env.NODE_ENV !== "production" &&
+        typeof req.headers["x-dev-tenant-id"] === "string" &&
+        req.headers["x-dev-tenant-id"].trim()
+          ? req.headers["x-dev-tenant-id"].trim()
+          : null;
       const tenantId =
         payload.tenantId !== undefined && payload.tenantId !== null
           ? String(payload.tenantId)
-          : null;
+          : headerTenantId;
 
-      if (!userId || !isValidRole(role)) {
+      if (!userId || !role) {
         res.status(401).json({ success: false, message: "Invalid token payload" });
         return;
       }
@@ -70,10 +98,10 @@ export function requireAuth(
   // Dev fallback headers (ONLY active when NODE_ENV !== "production")
   if (process.env.NODE_ENV !== "production") {
     const devUserId = req.headers["x-dev-user-id"];
-    const devRole = req.headers["x-dev-user-role"];
+    const devRole = normalizeRole(req.headers["x-dev-user-role"]);
     const devTenantId = req.headers["x-dev-tenant-id"];
 
-    if (typeof devUserId === "string" && devUserId.trim() && isValidRole(devRole)) {
+    if (typeof devUserId === "string" && devUserId.trim() && devRole) {
       const user: AuthUserContext = {
         userId: devUserId.trim(),
         role: devRole,
