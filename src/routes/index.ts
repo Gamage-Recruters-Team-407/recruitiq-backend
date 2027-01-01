@@ -18,7 +18,7 @@ import {
 } from "../modules/companies/companies.routes";
 import { dev05SwaggerRouter } from "../modules/companies/companies.swagger";
 import { administrationRouter } from "../modules/administration/administration.routes";
-import skillTaxonomyRoutes from "../modules/skill-taxonomy/skill-taxonomy.routes";
+import skillTaxonomyRoutes, { skillProposalsRouter } from "../modules/skill-taxonomy/skill-taxonomy.routes";
 
 const router = Router();
 
@@ -51,6 +51,7 @@ router.use("/cv", cvManagementRoutes);
 
 // DEV-10: Skill Taxonomy APIs (must stay above the DEV-22 routers)
 router.use("/skills", skillTaxonomyRoutes);
+router.use("/skill-proposals", skillProposalsRouter);
 
 // DEV-11 / DEV-13: Public Jobs APIs
 router.use("/public/jobs", publicJobsRouter);

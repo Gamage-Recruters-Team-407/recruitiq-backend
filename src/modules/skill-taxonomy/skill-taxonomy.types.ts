@@ -137,3 +137,42 @@ export interface SkillRelationResponse extends CreateRelationInput {
   relationId: string;
   sourceSkillId: string;
 }
+
+
+// ---------- /api/skill-proposals ----------
+
+// Data needed to add a skill name to the review queue
+export interface CreateProposalInput {
+  proposedName: string;
+  source: ProposalSource;
+  tenantId?: string;
+  proposedBy?: string;
+}
+
+// Filters for GET /api/skill-proposals
+export interface ListProposalsFilter {
+  status: ProposalStatus;
+  source?: ProposalSource;
+  page: number;
+  limit: number;
+}
+
+// The proposal format sent to the client
+export interface SkillProposalResponse extends CreateProposalInput {
+  proposalId: string;
+  status: ProposalStatus;
+  resolvedSkillId?: string;
+  reviewedBy?: string;
+  reviewedAt?: Date;
+  createdAt: Date;
+}
+
+
+// ---------- PATCH /api/skill-proposals/:id/status ----------
+
+// Super Admin decision. Each decision needs different data:
+// APPROVED = make a new skill, MERGED = add as alias to a skill, REJECTED = nothing more
+export type ReviewProposalInput =
+  | ({ status: 'APPROVED' } & Omit<CreateSkillInput, 'name'>)
+  | { status: 'MERGED'; skillId: string }
+  | { status: 'REJECTED' };

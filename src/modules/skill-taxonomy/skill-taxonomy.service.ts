@@ -1,13 +1,21 @@
 // DEV-10 | skill-taxonomy | service
 // Business logic of this module. More functions will be added here for the APIs.
 import { AppError } from '../../utils/errors';
-import { MasterSkillDocument, SkillTaxonomyRepository } from './skill-taxonomy.repository';
 import {
+  MasterSkillDocument,
+  SkillProposalDocument,
+  SkillTaxonomyRepository,
+} from './skill-taxonomy.repository';
+import {
+  CreateProposalInput,
   CreateRelationInput,
   CreateSkillInput,
+  ListProposalsFilter,
   ListSkillsFilter,
   NormalizedSkill,
+  ReviewProposalInput,
   SearchSkillsFilter,
+  SkillProposalResponse,
   SkillRelationResponse,
   SkillResponse,
   UpdateSkillInput,
@@ -161,6 +169,101 @@ export class SkillTaxonomyService {
       }
       throw err;
     }
+  }
+
+  // POST /api/skill-proposals
+  async createProposal(input: CreateProposalInput): Promise<SkillProposalResponse> {
+    const normalizedName = normalizeSkillText(input.proposedName);
+
+    // 1. Do not accept a name that is already in the dictionary
+    const [skill, aliases] = await Promise.all([
+      this.repo.findSkillByName(normalizedName),
+      this.repo.findAliasesByExactText([normalizedName]),
+    ]);
+    if (skill || aliases.length > 0) {
+      throw new AppError('This skill is already in the dictionary', 409, 'SKILL_EXISTS');
+    }
+
+    // 2. Do not add the same name to the queue twice
+    if (await this.repo.findPendingProposal(normalizedName)) {
+      throw new AppError('This skill is already waiting for review', 409, 'PROPOSAL_EXISTS');
+    }
+
+    // 3. Save the proposal
+    const proposal = await this.repo.createProposal(input, normalizedName);
+    return this.toProposalResponse(proposal);
+  }
+
+  // GET /api/skill-proposals
+  async listProposals(filter: ListProposalsFilter) {
+    const { items, total } = await this.repo.findProposals(filter);
+
+    return {
+      items: items.map((item) => this.toProposalResponse(item)),
+      pagination: {
+        page: filter.page,
+        limit: filter.limit,
+        total,
+        totalPages: Math.ceil(total / filter.limit) || 1,
+      },
+    };
+  }
+
+  // PATCH /api/skill-proposals/:id/status
+  async reviewProposal(
+    proposalId: string,
+    input: ReviewProposalInput,
+    reviewedBy?: string
+  ): Promise<SkillProposalResponse> {
+    // 1. The proposal must exist and must still be waiting
+    const proposal = await this.repo.findProposalById(proposalId);
+    if (!proposal) {
+      throw new AppError('Proposal not found', 404, 'PROPOSAL_NOT_FOUND');
+    }
+    if (proposal.status !== 'PENDING') {
+      throw new AppError('This proposal is already reviewed', 409, 'PROPOSAL_REVIEWED');
+    }
+
+    // 2. Do the work for the decision
+    let resolvedSkillId: string | undefined;
+    if (input.status === 'APPROVED') {
+      // Create a new official skill with the proposed name
+      const { status: _status, ...skillData } = input;
+      const skill = await this.createSkill({ ...skillData, name: proposal.proposedName });
+      resolvedSkillId = skill.skillId;
+    } else if (input.status === 'MERGED') {
+      // Add the proposed name as an alias of an existing skill
+      const skill = await this.addAlias(input.skillId, proposal.proposedName);
+      resolvedSkillId = skill.skillId;
+    }
+    // REJECTED: no skill is created or changed
+
+    // 3. Save the decision
+    const reviewed = await this.repo.saveReview(proposalId, {
+      status: input.status,
+      resolvedSkillId,
+      reviewedBy,
+    });
+    if (!reviewed) {
+      throw new AppError('This proposal is already reviewed', 409, 'PROPOSAL_REVIEWED');
+    }
+    return this.toProposalResponse(reviewed);
+  }
+
+  // Keeps only the proposal fields the client needs
+  private toProposalResponse(proposal: SkillProposalDocument): SkillProposalResponse {
+    return {
+      proposalId: String(proposal._id),
+      proposedName: proposal.proposedName,
+      source: proposal.source,
+      tenantId: proposal.tenantId,
+      proposedBy: proposal.proposedBy,
+      status: proposal.status,
+      resolvedSkillId: proposal.resolvedSkillId,
+      reviewedBy: proposal.reviewedBy,
+      reviewedAt: proposal.reviewedAt,
+      createdAt: proposal.createdAt,
+    };
   }
 
   // POST /api/skills/normalize

@@ -1,7 +1,13 @@
 // DEV-10 | skill-taxonomy | validation
 // Checks the data sent by the client before it reaches the service.
 import { z } from 'zod';
-import { SKILL_CATEGORIES, SKILL_RELATION_TYPES, SKILL_STATUSES } from './skill-taxonomy.types';
+import {
+  PROPOSAL_SOURCES,
+  PROPOSAL_STATUSES,
+  SKILL_CATEGORIES,
+  SKILL_RELATION_TYPES,
+  SKILL_STATUSES,
+} from './skill-taxonomy.types';
 
 // GET /api/skills
 // URL values always arrive as text, so z.coerce turns "2" into the number 2.
@@ -72,3 +78,29 @@ export const createRelationSchema = z.object({
   relationType: z.enum(SKILL_RELATION_TYPES),
   proximityWeight: z.number().min(0).max(1), // 0.00 to 1.00 (SRS 19.6)
 });
+
+
+// POST /api/skill-proposals
+// Body example: { "proposedName": "GraphQL" }
+export const createProposalSchema = z.object({
+  proposedName: z.string().trim().min(1).max(100),
+});
+
+// GET /api/skill-proposals
+export const listProposalsSchema = z.object({
+  status: z.enum(PROPOSAL_STATUSES).default('PENDING'), // waiting for review
+  source: z.enum(PROPOSAL_SOURCES).optional(),
+  page: z.coerce.number().int().min(1).default(1),
+  limit: z.coerce.number().int().min(1).max(100).default(20),
+});
+
+
+// PATCH /api/skill-proposals/:id/status
+// discriminatedUnion: looks at "status" first, then checks the fields for that status.
+export const reviewProposalSchema = z.discriminatedUnion('status', [
+  // Same fields as a new skill, but the name comes from the proposal
+  createSkillSchema.omit({ name: true }).extend({ status: z.literal('APPROVED') }),
+  // skillId = the existing skill that gets this name as an alias
+  z.object({ status: z.literal('MERGED'), skillId: z.string().trim().min(1).max(100) }),
+  z.object({ status: z.literal('REJECTED') }),
+]);

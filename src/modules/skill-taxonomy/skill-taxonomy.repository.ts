@@ -3,8 +3,10 @@
 import { randomUUID } from 'crypto';
 import mongoose, { Document, Model, Schema } from 'mongoose';
 import {
+  CreateProposalInput,
   CreateRelationInput,
   CreateSkillInput,
+  ListProposalsFilter,
   ListSkillsFilter,
   PROPOSAL_SOURCES,
   PROPOSAL_STATUSES,
@@ -243,6 +245,51 @@ export class SkillTaxonomyRepository {
   // Saves a new skill. skillId, status and version are added by the schema defaults.
   async createSkill(input: CreateSkillInput, normalizedName: string) {
     return MasterSkillModel.create({ ...input, normalizedName });
+  }
+
+  // Returns one page of proposals, newest first
+  async findProposals(filter: ListProposalsFilter) {
+    const query: Record<string, unknown> = { status: filter.status };
+    if (filter.source) query.source = filter.source;
+
+    const [items, total] = await Promise.all([
+      SkillProposalModel.find(query)
+        .sort({ createdAt: -1 })
+        .skip((filter.page - 1) * filter.limit)
+        .limit(filter.limit)
+        .exec(),
+      SkillProposalModel.countDocuments(query).exec(),
+    ]);
+
+    return { items, total };
+  }
+
+  // Finds one proposal. Returns null if the ID format is wrong.
+  async findProposalById(proposalId: string) {
+    if (!mongoose.isValidObjectId(proposalId)) return null;
+    return SkillProposalModel.findById(proposalId).exec();
+  }
+
+  // Saves the Super Admin decision, only if the proposal is still PENDING
+  async saveReview(
+    proposalId: string,
+    review: { status: ProposalStatus; resolvedSkillId?: string; reviewedBy?: string }
+  ) {
+    return SkillProposalModel.findOneAndUpdate(
+      { _id: proposalId, status: 'PENDING' },
+      { $set: { ...review, reviewedAt: new Date() } },
+      { returnDocument: 'after', runValidators: true }
+    ).exec();
+  }
+
+  // Finds a proposal with the same name that is still waiting for review
+  async findPendingProposal(normalizedName: string) {
+    return SkillProposalModel.findOne({ normalizedName, status: 'PENDING' }).exec();
+  }
+
+  // Saves a new proposal. status starts as PENDING (schema default).
+  async createProposal(input: CreateProposalInput, normalizedName: string) {
+    return SkillProposalModel.create({ ...input, normalizedName });
   }
 
   // Finds a link between two skills, in either direction

@@ -1,13 +1,17 @@
 // DEV-10 | skill-taxonomy | controller
 // Reads the request, calls the service, and sends the response.
 import { NextFunction, Request, Response } from 'express';
+import { AuthenticatedRequest } from '../../middlewares/auth.middleware';
 import { SkillTaxonomyService } from './skill-taxonomy.service';
 import {
   createAliasSchema,
+  createProposalSchema,
   createRelationSchema,
   createSkillSchema,
+  listProposalsSchema,
   listSkillsSchema,
   normalizeSkillsSchema,
+  reviewProposalSchema,
   searchSkillsSchema,
   updateSkillSchema,
 } from './skill-taxonomy.validation';
@@ -84,6 +88,68 @@ export class SkillTaxonomyController {
 
       const relation = await this.service.addRelation(String(req.params.id), parsed.data);
       return res.status(201).json({ data: relation });
+    } catch (err) {
+      next(err);
+    }
+  };
+
+  // POST /api/skill-proposals
+  createProposal = async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const parsed = createProposalSchema.safeParse(req.body);
+      if (!parsed.success) {
+        return res.status(400).json({
+          message: 'Validation failed',
+          errors: parsed.error.flatten(),
+        });
+      }
+
+      const proposal = await this.service.createProposal({
+        proposedName: parsed.data.proposedName,
+        source: 'USER_PROPOSED', // a person sent it, not the AI
+        proposedBy: (req as AuthenticatedRequest).user?.id, // from the login token
+      });
+      return res.status(201).json({ data: proposal });
+    } catch (err) {
+      next(err);
+    }
+  };
+
+  // GET /api/skill-proposals
+  listProposals = async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const parsed = listProposalsSchema.safeParse(req.query);
+      if (!parsed.success) {
+        return res.status(400).json({
+          message: 'Validation failed',
+          errors: parsed.error.flatten(),
+        });
+      }
+
+      const result = await this.service.listProposals(parsed.data);
+      return res.json({ data: result.items, pagination: result.pagination });
+    } catch (err) {
+      next(err);
+    }
+  };
+
+  // PATCH /api/skill-proposals/:id/status
+  reviewProposal = async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const parsed = reviewProposalSchema.safeParse(req.body);
+      if (!parsed.success) {
+        return res.status(400).json({
+          message: 'Validation failed',
+          errors: parsed.error.flatten(),
+        });
+      }
+
+      const proposal = await this.service.reviewProposal(
+        String(req.params.id),
+        parsed.data,
+        (req as AuthenticatedRequest).user?.id // the Super Admin who decided
+      );
+      return res.json({ data: proposal });
     } catch (err) {
       next(err);
     }

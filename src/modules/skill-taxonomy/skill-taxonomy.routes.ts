@@ -20,4 +20,22 @@ router.patch('/:id', authorize('SUPER_ADMIN'), controller.update);
 router.post('/:id/aliases', authorize('SUPER_ADMIN'), controller.addAlias);
 router.post('/:id/relations', authorize('SUPER_ADMIN'), controller.addRelation);
 
+// ---------- /api/skill-proposals ----------
+export const skillProposalsRouter = Router();
+
+skillProposalsRouter.use(authenticate);
+
+// Only a Super Admin can see the review queue (FR-ADM-003)
+skillProposalsRouter.get('/', authorize('SUPER_ADMIN'), controller.listProposals);
+
+// Only a Super Admin can approve, merge or reject (FR-ADM-003)
+skillProposalsRouter.patch('/:id/status', authorize('SUPER_ADMIN'), controller.reviewProposal);
+
+// Company users can propose a new skill (SRS 19.7)
+skillProposalsRouter.post(
+  '/',
+  authorize('SUPER_ADMIN', 'ADMIN', 'HR_MANAGER', 'HIRING_MANAGER'),
+  controller.createProposal
+);
+
 export default router;
