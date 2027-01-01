@@ -27,8 +27,8 @@ function getUsersCollection() {
   if (!db) {
     throw new CompanyHttpError(503, "Database connection is not ready");
   }
-  // Matches DEV-04 UserAccount collection name once created
-  return db.collection("useraccounts");
+  // Matches DEV-04 UserModel ('User' -> MongoDB 'users' collection)
+  return db.collection("users");
 }
 
 function mapRawUser(doc: Record<string, unknown>): AdminUserSummary {
@@ -37,14 +37,23 @@ function mapRawUser(doc: Record<string, unknown>): AdminUserSummary {
   const fullName =
     typeof doc.fullName === "string" && doc.fullName.trim()
       ? doc.fullName
-      : `${firstName} ${lastName}`.trim() || "Unknown User";
+      : typeof doc.name === "string" && doc.name.trim()
+        ? doc.name
+        : `${firstName} ${lastName}`.trim() || "Unknown User";
+
+  const derivedStatus =
+    typeof doc.status === "string" && doc.status.trim()
+      ? doc.status
+      : doc.isActive === false
+        ? "DEACTIVATED"
+        : "ACTIVE";
 
   return {
     id: String(doc._id || ""),
     email: typeof doc.email === "string" ? doc.email : "",
     fullName,
-    role: typeof doc.role === "string" ? doc.role : "CANDIDATE",
-    status: typeof doc.status === "string" ? doc.status : "ACTIVE",
+    role: typeof doc.role === "string" ? doc.role : "JOB_SEEKER",
+    status: derivedStatus,
     tenantId: doc.tenantId ? String(doc.tenantId) : null,
     createdAt: doc.createdAt instanceof Date ? doc.createdAt : null,
     updatedAt: doc.updatedAt instanceof Date ? doc.updatedAt : null,
@@ -186,13 +195,25 @@ export class AdministrationRepository {
     }
 
     if (query.status) {
-      filter.status = query.status;
+      if (query.status === "ACTIVE") {
+        filter.$and = [
+          {
+            $or: [
+              { status: "ACTIVE" },
+              { status: { $exists: false }, isActive: { $ne: false } },
+            ],
+          },
+        ];
+      } else {
+        filter.status = query.status;
+      }
     }
 
     if (query.q && query.q.trim()) {
       const regex = new RegExp(escapeRegex(query.q.trim()), "i");
       filter.$or = [
         { email: regex },
+        { name: regex },
         { fullName: regex },
         { firstName: regex },
         { lastName: regex },
@@ -208,6 +229,7 @@ export class AdministrationRepository {
             password: 0,
             passwordHash: 0,
             refreshToken: 0,
+            refreshTokenHash: 0,
             mfaSecret: 0,
           },
         })
@@ -239,6 +261,7 @@ export class AdministrationRepository {
       {
         $set: {
           status: input.status,
+          isActive: input.status === "ACTIVE",
           statusReason: input.status === "ACTIVE" ? null : input.reason || null,
           statusUpdatedBy: adminUserId,
           updatedAt: new Date(),
@@ -250,6 +273,7 @@ export class AdministrationRepository {
           password: 0,
           passwordHash: 0,
           refreshToken: 0,
+          refreshTokenHash: 0,
           mfaSecret: 0,
         },
       }
