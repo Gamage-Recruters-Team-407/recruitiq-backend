@@ -155,6 +155,16 @@ export class SkillTaxonomyController {
     }
   };
 
+    // GET /api/skills/:id/relations
+  listRelations = async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const related = await this.service.getRelatedSkills(String(req.params.id));
+      return res.json({ data: related });
+    } catch (err) {
+      next(err);
+    }
+  };
+
   // POST /api/skills/normalize
   normalize = async (req: Request, res: Response, next: NextFunction) => {
     try {

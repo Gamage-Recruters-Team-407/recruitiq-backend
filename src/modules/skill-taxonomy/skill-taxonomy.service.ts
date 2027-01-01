@@ -13,6 +13,7 @@ import {
   ListProposalsFilter,
   ListSkillsFilter,
   NormalizedSkill,
+  RelatedSkillResponse,
   ReviewProposalInput,
   SearchSkillsFilter,
   SkillProposalResponse,
@@ -264,6 +265,42 @@ export class SkillTaxonomyService {
       reviewedAt: proposal.reviewedAt,
       createdAt: proposal.createdAt,
     };
+  }
+
+  // GET /api/skills/:id/relations
+  async getRelatedSkills(skillId: string): Promise<RelatedSkillResponse[]> {
+    // 1. The skill must exist
+    if (!(await this.repo.findSkillById(skillId))) {
+      throw new AppError('Skill not found', 404, 'SKILL_NOT_FOUND');
+    }
+
+    // 2. Get the links, then the skills on the other side of each link
+    const relations = await this.repo.findRelationsOfSkill(skillId);
+    const otherIds = relations.map((relation) =>
+      relation.sourceSkillId === skillId ? relation.targetSkillId : relation.sourceSkillId
+    );
+    const skills = await this.repo.findActiveSkillsByIds(otherIds);
+
+    // 3. Build the result. Archived skills are skipped.
+    const result: RelatedSkillResponse[] = [];
+    relations.forEach((relation, index) => {
+      const skill = skills.find((item) => item.skillId === otherIds[index]);
+      if (!skill) return;
+
+      // In PARENT_CHILD links the source is the parent
+      const isSource = relation.sourceSkillId === skillId;
+      const parentOrChild = isSource ? 'CHILD' : 'PARENT';
+
+      result.push({
+        relationId: String(relation._id),
+        relatedAs: relation.relationType === 'SIBLING' ? 'SIBLING' : parentOrChild,
+        proximityWeight: relation.proximityWeight,
+        skillId: skill.skillId,
+        name: skill.name,
+        category: skill.category,
+      });
+    });
+    return result;
   }
 
   // POST /api/skills/normalize

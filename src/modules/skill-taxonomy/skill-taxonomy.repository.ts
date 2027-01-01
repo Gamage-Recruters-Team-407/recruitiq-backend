@@ -302,6 +302,20 @@ export class SkillTaxonomyRepository {
     }).exec();
   }
 
+  // Finds all links of a skill, strongest first
+  async findRelationsOfSkill(skillId: string) {
+    return SkillRelationModel.find({
+      $or: [{ sourceSkillId: skillId }, { targetSkillId: skillId }],
+    })
+      .sort({ proximityWeight: -1 })
+      .exec();
+  }
+
+  // Finds active skills by their IDs
+  async findActiveSkillsByIds(skillIds: string[]) {
+    return MasterSkillModel.find({ skillId: { $in: skillIds }, status: 'ACTIVE' }).exec();
+  }
+
   // Saves a new link between two skills
   async createRelation(sourceSkillId: string, input: CreateRelationInput) {
     return SkillRelationModel.create({ sourceSkillId, ...input });

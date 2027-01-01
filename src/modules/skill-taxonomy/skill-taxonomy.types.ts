@@ -176,3 +176,17 @@ export type ReviewProposalInput =
   | ({ status: 'APPROVED' } & Omit<CreateSkillInput, 'name'>)
   | { status: 'MERGED'; skillId: string }
   | { status: 'REJECTED' };
+
+  
+// ---------- GET /api/skills/:id/relations ----------
+
+// A skill that is linked to the requested skill
+export interface RelatedSkillResponse {
+  relationId: string;
+  // What the related skill is to the requested skill
+  relatedAs: 'PARENT' | 'CHILD' | 'SIBLING';
+  proximityWeight: number;
+  skillId: string;
+  name: string;
+  category: SkillCategory;
+}

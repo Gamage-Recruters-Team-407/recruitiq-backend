@@ -3,9 +3,13 @@
 import { Router } from 'express';
 import { authenticate, authorize } from '../../middlewares/auth.middleware';
 import { SkillTaxonomyController } from './skill-taxonomy.controller';
+import { skillTaxonomyDocsRouter } from './skill-taxonomy.swagger';
 
 const router = Router();
 const controller = new SkillTaxonomyController();
+
+// API documentation page. It is above authenticate, so no login is needed.
+router.use(skillTaxonomyDocsRouter);
 
 // Every route below needs a logged-in user (DEV-04 auth middleware)
 router.use(authenticate);
@@ -13,6 +17,7 @@ router.use(authenticate);
 router.get('/', controller.list);
 router.get('/search', controller.search);
 router.post('/normalize', controller.normalize);
+router.get('/:id/relations', controller.listRelations);
 
 // Only a Super Admin can create skills (SRS 19.7)
 router.post('/', authorize('SUPER_ADMIN'), controller.create);
