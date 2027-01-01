@@ -1,6 +1,7 @@
 // DEV-08 | cv-management | repository (all database access lives here)
-import mongoose, { Types } from "mongoose";
+import { Types } from "mongoose";
 import { CvDocument, type ICvDocument } from "./cv-management.model";
+import { CvSnapshot } from "./cv-management.snapshot.model";
 import type { ParsedProfile } from "./cv-management.profile";
 import type { CvParsingStatus } from "./cv-management.types";
 
@@ -23,22 +24,18 @@ export const cvRepository = {
       .exec();
   },
 
-  /**
-   * How many applications use each CV, counted from CVSnapshot (DEV-13 applications).
-   * Returns zeros until the CVSnapshot model exists.
-   */
+    /** How many applications use each CV, counted from its locked copies (CVSnapshot). */
   async countApplications(cvIds: string[]): Promise<Map<string, number>> {
     const counts = new Map<string, number>();
-    const Snapshot = mongoose.models.CVSnapshot;
-    if (!Snapshot || cvIds.length === 0) return counts;
-    const rows: { _id: Types.ObjectId; n: number }[] = await Snapshot.aggregate([
+    if (cvIds.length === 0) return counts;
+    const rows: { _id: Types.ObjectId; n: number }[] = await CvSnapshot.aggregate([
       { $match: { cvDocumentId: { $in: cvIds.map((id) => new Types.ObjectId(id)) }, "source.applicationId": { $ne: null } } },
       { $group: { _id: "$cvDocumentId", n: { $sum: 1 } } },
     ]);
     rows.forEach((r) => counts.set(String(r._id), r.n));
     return counts;
   },
-
+  
   async rename(id: string, userId: string, versionName: string): Promise<ICvDocument | null> {
     return CvDocument.findOneAndUpdate(
       { _id: id, userId, status: { $in: ["ACTIVE", "ARCHIVED"] } },

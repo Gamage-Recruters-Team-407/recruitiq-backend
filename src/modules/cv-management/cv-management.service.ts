@@ -5,6 +5,7 @@ import { sampleParsedProfile } from "./cv-management.fake-parser";
 import { checkCvFile, safeFileName } from "./cv-management.file-check";
 import type { ICvDocument } from "./cv-management.model";
 import { cvRepository } from "./cv-management.repository";
+import { cvSnapshotService } from "./cv-management.snapshot.service";
 import { scanForMalware } from "./cv-management.scanner";
 import { emptyProfile, findBlockingProblems, type SaveReviewBody } from "./cv-management.profile";
 import { readDecrypted, removeStored, saveEncrypted } from "./cv-management.storage";
@@ -12,6 +13,7 @@ import {
   CV_MIME_TYPES,
   cvLowConfidenceThreshold,
   cvMaxVersions,
+  type CvHistoryDto,
   type CvReviewDto,
   type CvDocumentDto,
   type CvListDto,
@@ -118,6 +120,12 @@ export const cvService = {
   },
 
   // ---------- Version management (My CVs page) ----------
+
+  /** GET /api/cv/:id/versions — timeline + locked copies sent with applications */
+  async getHistory(cvId: string, userId: string): Promise<CvHistoryDto> {
+    const doc = await findManageable(cvId, userId);
+    return cvSnapshotService.getHistory(cvId, userId, await withUsage(doc), doc);
+  },
 
   async rename(cvId: string, userId: string, versionName: string): Promise<CvDocumentDto> {
     await findManageable(cvId, userId);
