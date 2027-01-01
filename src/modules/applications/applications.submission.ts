@@ -92,7 +92,7 @@ export class TransactionalSubmissionService {
 
     // Stable IDs across driver retries. Throwing inside the callback aborts both writes.
     const committedId = await this.deps.transaction(async (session) => {
-      if (!session.inTransaction()) unavailable();
+      if (!session?.inTransaction()) unavailable();
       const existing = await applications.findActiveOwned({ userId, candidateId }, jobId, session);
       if (existing === undefined) unavailable();
       if (existing && !canSubmitApplication(input, job, [existing], submittedAt)) throw activeConflict();
@@ -103,7 +103,9 @@ export class TransactionalSubmissionService {
           !Number.isSafeInteger(exact.version) || exact.version < 1) {
         throw new AppError('Exact requirement version unavailable', 409, 'VERSION_UNAVAILABLE');
       }
-      const snapshot = await snapshots.createForApplication({ cvDocumentId, userId, applicationId, session });
+      const snapshot = await snapshots.createForApplication({
+        cvDocumentId, userId, candidateId, applicationId, session,
+      });
       if (!snapshot || snapshot.userId !== userId || snapshot.candidateId !== candidateId ||
           snapshot.cvDocumentId !== cvDocumentId || !Types.ObjectId.isValid(snapshot.cvSnapshotId)) {
         throw new AppError('CV snapshot unavailable', 403, 'SNAPSHOT_UNAVAILABLE');
