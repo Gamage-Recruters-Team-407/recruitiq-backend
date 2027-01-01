@@ -4,7 +4,7 @@
 import dotenv from "dotenv";
 import dns from "node:dns";
 import mongoose from "mongoose";
-import { InterviewQuestionBank } from "../models/dev21.models";
+import { InterviewQuestionBank } from "../modules/scorecards/scorecards.models";
 
 dotenv.config();
 

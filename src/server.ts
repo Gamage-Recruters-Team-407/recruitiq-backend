@@ -25,5 +25,3 @@ const startServer = async (): Promise<void> => {
 
 startServer();
 
-import dev21Routes from "./routes/dev21.routes"; // DEV-21 Interview Scorecards & Questions
-app.use("/api", dev21Routes);                    // DEV-21 routes mounted under /api

@@ -1,12 +1,7 @@
-// src/models/dev21.models.ts
-// ============================================================================
+// src/modules/scorecards/scorecards.models.ts
 // DEV-21: MongoDB (Mongoose) Schemas for Scorecards & Interview Questions
-// Uses unique collection names (`dev21_*`) so it never clashes with teammates.
-// ============================================================================
-
 import mongoose, { Schema, Document, Model } from "mongoose";
 
-// Helper transform: exposes MongoDB `_id` as a plain string `id` field
 const cleanJsonTransform = {
   virtuals: true,
   versionKey: false,
@@ -16,12 +11,9 @@ const cleanJsonTransform = {
   },
 };
 
-// ----------------------------------------------------------------------------
-// 1. InterviewScorecard — Stores each panelist's individual interview feedback
-// ----------------------------------------------------------------------------
 export interface ICompetencyRating {
   competency: string;
-  rating: number; // Whole number from 1 to 5
+  rating: number;
   justification: string;
 }
 
@@ -37,10 +29,10 @@ export type ScorecardStatus = "DRAFT" | "SUBMITTED";
 export type HiringRecommendation = "STRONG_HIRE" | "HIRE" | "NO_HIRE" | "STRONG_NO_HIRE";
 
 export interface IInterviewScorecard extends Document {
-  interviewId: string;            // Reference to DEV-20 InterviewSchedule
-  panelistId: string;             // Reference to DEV-20 InterviewPanelist / DEV-04 User
-  candidateEvaluationId?: string | null; // Optional link to DEV-16 CandidateEvaluation
-  tenantId: string;               // Company tenant isolation (DEV-05)
+  interviewId: string;
+  panelistId: string;
+  candidateEvaluationId?: string | null;
+  tenantId: string;
   competencyRatings: ICompetencyRating[];
   skillGapVerifications: ISkillGapVerification[];
   overallScore: number | null;
@@ -79,17 +71,10 @@ const SkillGapVerificationSchema = new Schema<ISkillGapVerification>(
 
 const InterviewScorecardSchema = new Schema<IInterviewScorecard>(
   {
-    // Stored as Strings so mock IDs ("int-dev21-001") and real ObjectIds both work.
-    // [SWAP WITH DEV-20]: Switch to Schema.Types.ObjectId refs later if your team standardizes refs.
     interviewId: { type: String, required: true, index: true },
     panelistId: { type: String, required: true },
-
-    // [SWAP WITH DEV-16]: Link directly to DEV-16 CandidateEvaluation record once available.
     candidateEvaluationId: { type: String, default: null },
-
-    // [SWAP WITH DEV-05]: Company tenant ID for multi-tenant isolation.
     tenantId: { type: String, required: true, index: true },
-
     competencyRatings: { type: [CompetencyRatingSchema], default: [] },
     skillGapVerifications: { type: [SkillGapVerificationSchema], default: [] },
     overallScore: { type: Number, default: null },
@@ -99,8 +84,6 @@ const InterviewScorecardSchema = new Schema<IInterviewScorecard>(
       default: null,
     },
     finalComments: { type: String, default: "" },
-
-    // Locking control: once status is SUBMITTED, isLocked becomes true permanently.
     status: { type: String, enum: ["DRAFT", "SUBMITTED"], default: "DRAFT" },
     isLocked: { type: Boolean, default: false },
     submittedAt: { type: Date, default: null },
@@ -113,12 +96,8 @@ const InterviewScorecardSchema = new Schema<IInterviewScorecard>(
   }
 );
 
-// Business Rule: One panelist can only have ONE scorecard per interview.
 InterviewScorecardSchema.index({ interviewId: 1, panelistId: 1 }, { unique: true });
 
-// ----------------------------------------------------------------------------
-// 2. InterviewQuestionBank — Approved competency bank (RAG & Static Fallback)
-// ----------------------------------------------------------------------------
 export interface IInterviewQuestionBank extends Document {
   competencyCategory: string;
   skillName: string;
@@ -147,9 +126,6 @@ const InterviewQuestionBankSchema = new Schema<IInterviewQuestionBank>(
   }
 );
 
-// ----------------------------------------------------------------------------
-// 3. InterviewQuestion — Generated, fallback, or edited questions per interview
-// ----------------------------------------------------------------------------
 export type QuestionSource = "AI_GENERATED" | "BANK_FALLBACK" | "CUSTOM_EDITED";
 
 export interface IInterviewQuestion extends Document {
@@ -188,7 +164,6 @@ const InterviewQuestionSchema = new Schema<IInterviewQuestion>(
   }
 );
 
-// Prevents OverwriteModelError during hot reloads (nodemon / ts-node-dev)
 export const InterviewScorecard: Model<IInterviewScorecard> =
   mongoose.models.InterviewScorecard ||
   mongoose.model<IInterviewScorecard>("InterviewScorecard", InterviewScorecardSchema);
